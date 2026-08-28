@@ -25,17 +25,31 @@ class Renderer:
     def on_tool_start(self, tool_name: str, args: dict) -> None:
         """工具调用开始，渲染折叠头部。"""
         import json
-        args_preview = json.dumps(args, ensure_ascii=False)
-        if len(args_preview) > 60:
-            args_preview = args_preview[:60] + "..."
-        console.print(f"[dim cyan]⚙ {tool_name}({args_preview})[/dim cyan]")
+        # 取第一个 str 类型值作为关键参数预览
+        key_param_preview: str = ""
+        for v in args.values():
+            if isinstance(v, str):
+                key_param_preview = v
+                break
+        if not key_param_preview:
+            key_param_preview = json.dumps(args, ensure_ascii=False)[:60]
+        console.print(f"[bold cyan]▶ {tool_name}[/bold cyan][dim]({key_param_preview})[/dim]")
 
-    def on_tool_end(self, tool_name: str, result: str) -> None:
-        """工具调用结束，更新头部状态符号。"""
-        preview = result[:100].replace("\n", " ") if result else ""
-        if len(result) > 100:
-            preview += "..."
-        console.print(f"[dim green]✓ {tool_name}: {preview}[/dim green]")
+    def on_tool_end(self, tool_name: str, result: str, status: str = "ok") -> None:
+        """工具调用结束，渲染状态符号和截断输出。"""
+        lines = result.splitlines() if result else []
+        truncated = False
+        if len(lines) > 20:
+            lines = lines[:20]
+            truncated = True
+        preview = "\n".join(lines)
+        if truncated:
+            preview += "\n...（展开查看全部）"
+        if status == "ok":
+            icon = "[green]✓[/green]"
+        else:
+            icon = "[red]✗[/red]"
+        console.print(Panel(f"{icon} {tool_name}\n{preview}", border_style="dim"))
 
     def render_plan(self, plan) -> None:
         """渲染计划步骤列表（带状态图标）。接受 Plan 对象或 dict。"""

@@ -25,7 +25,7 @@ class AgentLoop:
         registry: ToolRegistry,
         on_token: Callable[[str], None] | None = None,
         on_tool_start: Callable[[str, dict], None] | None = None,
-        on_tool_end: Callable[[str, str], None] | None = None,
+        on_tool_end: Callable[[str, str, str], None] | None = None,
         confirm_callback: Callable[[str], str] | None = None,
     ):
         self.config = config
@@ -39,7 +39,7 @@ class AgentLoop:
         # 回调：供 TUI 层接收流式事件
         self.on_token = on_token or (lambda t: None)
         self.on_tool_start = on_tool_start or (lambda n, a: None)
-        self.on_tool_end = on_tool_end or (lambda n, r: None)
+        self.on_tool_end = on_tool_end or (lambda n, r, s: None)
         # 权限确认回调：None 时危险操作默认拒绝
         self._confirm_callback = confirm_callback
 
@@ -114,7 +114,7 @@ class AgentLoop:
                 result = self.executor.execute(name, args, self._confirm_callback)
                 outcome = result.output if result.status == "ok" else result.error
                 log.info("工具 %s 结果 status=%s，输出长度=%d", name, result.status, len(outcome))
-                self.on_tool_end(name, outcome)
+                self.on_tool_end(name, outcome, result.status)
 
                 # T-17：工具调用后增量更新工作记忆
                 self.working_memory.update(name, args, result)
