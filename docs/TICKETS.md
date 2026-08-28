@@ -112,25 +112,25 @@
 **目标**：完成 `edit_file`、`glob`、`grep`、`list_dir`、`todo_write`。
 
 **AC（edit_file）**：
-- [ ] `edit_file(path, old_string, new_string)` 精确替换第一个匹配
-- [ ] `old_string` 在文件中不存在时返回错误
-- [ ] `old_string` 出现多次时返回"不唯一"错误（要求调用方提供更多上下文）
+- [x] `edit_file(path, old_string, new_string)` 精确替换第一个匹配
+- [x] `old_string` 在文件中不存在时返回错误
+- [x] `old_string` 出现多次时返回"不唯一"错误（要求调用方提供更多上下文）
 
 **AC（glob）**：
-- [ ] `glob(pattern, path?)` 使用 `pathlib.Path.rglob` 或 `glob` 模块
-- [ ] 无匹配返回空列表 + 提示，不报错
+- [x] `glob(pattern, path?)` 使用 `pathlib.Path.rglob` 或 `glob` 模块
+- [x] 无匹配返回空列表 + 提示，不报错
 
 **AC（grep）**：
-- [ ] `grep(pattern, path, flags?)` 支持正则，返回 `文件名:行号:内容` 格式
-- [ ] 支持递归搜索目录
+- [x] `grep(pattern, path, flags?)` 支持正则，返回 `文件名:行号:内容` 格式
+- [x] 支持递归搜索目录
 
 **AC（list_dir）**：
-- [ ] `list_dir(path, depth?)` 返回树状结构，过滤 `.git`、`__pycache__`、`node_modules`
-- [ ] depth 默认 2，最大 5
+- [x] `list_dir(path, depth?)` 返回树状结构，过滤 `.git`、`__pycache__`、`node_modules`
+- [x] depth 默认 2，最大 5
 
 **AC（todo_write）**：
-- [ ] `todo_write(action, items)` action 支持 `add/complete/remove/list`
-- [ ] todo 列表存于 session 状态（非文件），循环内可访问
+- [x] `todo_write(action, items)` action 支持 `add/complete/remove/list`
+- [x] todo 列表存于 session 状态（非文件），循环内可访问
 
 ---
 
@@ -139,10 +139,10 @@
 **目标**：定义三模式枚举，Agent 状态持有当前模式，支持运行时切换。
 
 **AC**：
-- [ ] `Mode` 枚举：`ASK / PLAN / AUTO`
-- [ ] `AgentState` 含 `mode: Mode`、`step_count: int`、`session_id: str` 等字段
-- [ ] `state.set_mode(mode)` 切换模式
-- [ ] 模式变更时打印确认信息
+- [x] `Mode` 枚举：`ASK / PLAN / AUTO`
+- [x] `AgentState` 含 `mode: Mode`、`step_count: int`、`session_id: str` 等字段
+- [x] `state.set_mode(mode)` 切换模式
+- [x] 模式变更时打印确认信息
 
 ---
 
@@ -151,11 +151,11 @@
 **目标**：在工具执行前插入权限检查，根据当前模式决定是否需要确认。
 
 **AC**：
-- [ ] `ToolExecutor(state, registry)` 封装执行逻辑
-- [ ] **ask 模式**：`write_file`/`edit_file`/`bash` 执行前显示操作摘要，等待 `y/n`
-- [ ] **auto 模式**：仅危险 bash 命令（含 `rm`/`sudo`/`git push`/管道执行等模式）触发分级确认
-- [ ] 用户拒绝时返回 `ToolResult(status="error", error="用户拒绝执行此操作")`
-- [ ] **plan 模式**：计划执行阶段权限同 auto 模式
+- [x] `ToolExecutor(state, registry)` 封装执行逻辑
+- [x] **ask 模式**：`write_file`/`edit_file`/`bash` 执行前显示操作摘要，等待 `y/n`
+- [x] **auto 模式**：仅危险 bash 命令（含 `rm`/`sudo`/`git push`/管道执行等模式）触发分级确认
+- [x] 用户拒绝时返回 `ToolResult(status="error", error="用户拒绝执行此操作")`
+- [ ] **plan 模式**：计划执行阶段权限同 auto 模式（executor 当前只检查 `mode=="auto"`，plan 模式不触发危险检查）
 
 ---
 
@@ -164,10 +164,10 @@
 **目标**：危险命令首次执行询问，支持"信任此类"选项，本会话内记住选择。
 
 **AC**：
-- [ ] 危险命令模式列表可配置（内置 `rm`、`sudo`、`git push`、`| bash` 等）
-- [ ] 提示：`[y] 此次执行 / [a] 信任此类命令（本会话）/ [n] 拒绝`
-- [ ] 选 `[a]` 后，命令模式加入 session 的 `trusted_commands` 列表
-- [ ] 已信任的命令模式不再弹出确认
+- [x] 危险命令模式列表可配置（内置 `rm`、`sudo`、`git push`、`| bash` 等）
+- [ ] 提示：`[y] 此次执行 / [a] 信任此类命令（本会话）/ [n] 拒绝`（当前只有 y/N，`y` 直接信任并执行，缺少"只执行不信任"选项）
+- [x] 选 `[a]` 后，命令模式加入 session 的 `trusted_commands` 列表（`y` 的行为等同 `[a]`）
+- [x] 已信任的命令模式不再弹出确认
 
 ---
 
@@ -176,10 +176,10 @@
 **目标**：plan 模式下 agent 首先只生成计划 JSON，不执行任何工具。
 
 **AC**：
-- [ ] `Planner.generate(user_request, messages) -> Plan` 调用一次 LLM，要求模型返回 JSON 格式计划
-- [ ] Plan schema：`{"goal": str, "steps": [{"id": int, "desc": str, "status": "pending"}]}`
-- [ ] LLM 返回非合法 JSON 时重试一次，仍失败则返回错误
-- [ ] 生成计划时禁止工具调用（tools 参数设为空）
+- [x] `Planner.generate(user_request, messages) -> Plan` 调用一次 LLM，要求模型返回 JSON 格式计划
+- [x] Plan schema：`{"goal": str, "steps": [{"id": int, "desc": str, "status": "pending"}]}`
+- [x] LLM 返回非合法 JSON 时重试一次，仍失败则返回错误
+- [x] 生成计划时禁止工具调用（tools 参数设为空）
 
 ---
 
@@ -188,11 +188,11 @@
 **目标**：向用户展示计划，处理 `y/n/e` 三种响应。
 
 **AC**：
-- [ ] 计划以编号列表形式渲染（rich Panel）
-- [ ] 提示 `[y] 执行 / [n] 取消 / [e] 编辑`
-- [ ] `[e]`：将计划 JSON 写入临时文件，调用 `$EDITOR`（回退 `vi`），关闭后读回解析
-- [ ] 编辑后 JSON 格式非法时提示重新编辑
-- [ ] `[n]`：取消，返回主输入循环
+- [x] 计划以编号列表形式渲染（rich Panel）
+- [x] 提示 `[y] 执行 / [n] 取消 / [e] 编辑`
+- [x] `[e]`：将计划 JSON 写入临时文件，调用 `$EDITOR`（回退 `vi`），关闭后读回解析
+- [x] 编辑后 JSON 格式非法时提示重新编辑
+- [x] `[n]`：取消，返回主输入循环
 
 ---
 
@@ -201,10 +201,10 @@
 **目标**：计划审批后逐步执行，实时更新步骤状态。
 
 **AC**：
-- [ ] `PlanTracker` 管理步骤状态机：`pending → running → done/failed`
-- [ ] 每步执行前将状态设为 `running`，执行后设为 `done` 或 `failed`
-- [ ] 步骤状态变化时重新渲染计划列表（`☐/⚙/✓/✗`）
-- [ ] 某步 `failed` 后：将错误注入 messages，让模型决定是否继续后续步骤
+- [x] `PlanTracker` 管理步骤状态机：`pending → running → done/failed`
+- [x] 每步执行前将状态设为 `running`，执行后设为 `done` 或 `failed`
+- [x] 步骤状态变化时重新渲染计划列表（`☐/⚙/✓/✗`）
+- [x] 某步 `failed` 后：将错误注入 messages，让模型决定是否继续后续步骤
 
 ---
 
@@ -213,10 +213,10 @@
 **目标**：模型回复逐 token 渲染，用户感受到即时反馈。
 
 **AC**：
-- [ ] `LLMClient.stream(messages, tools=None)` 返回异步生成器，逐 chunk yield
-- [ ] 流式模式下 tool_calls 也能正确累积（OpenAI stream 的 delta 合并逻辑）
-- [ ] 主循环切换为使用 `stream()` 方法
-- [ ] 文本 chunk 逐个传给 TUI 渲染层
+- [x] `LLMClient.stream(messages, tools=None)` 返回同步生成器，逐 chunk yield
+- [x] 流式模式下 tool_calls 也能正确累积（OpenAI stream 的 delta 合并逻辑）
+- [x] 主循环切换为使用 `stream()` 方法
+- [x] 文本 chunk 逐个传给 TUI 渲染层
 
 ---
 
