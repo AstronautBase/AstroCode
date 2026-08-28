@@ -45,10 +45,72 @@ class SessionStore:
         self.dir.mkdir(exist_ok=True)
 
     def save(self, session: Session) -> None:
-        raise NotImplementedError  # T-18 实现
+        """序列化 Session 到 {id}.json，写入失败时打印警告。"""
+        session.touch()
+        path = self.dir / f"{session.id}.json"
+        data = {
+            "id": session.id,
+            "name": session.name,
+            "created_at": session.created_at,
+            "updated_at": session.updated_at,
+            "mode": session.mode,
+            "messages": session.messages,
+            "working_memory": session.working_memory.to_dict(),
+            "plan": session.plan,
+            "trusted_commands": session.trusted_commands,
+            "todo_items": session.todo_items,
+        }
+        try:
+            path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError as e:
+            print(f"[警告] 会话保存失败: {e}")
 
     def load(self, id_or_name: str) -> Session:
-        raise NotImplementedError  # T-18 实现
+        """按完整 ID、ID 前缀或名称加载会话，找不到时抛 FileNotFoundError。"""
+        # 1. 完整 ID 精确匹配
+        exact = self.dir / f"{id_or_name}.json"
+        if exact.exists():
+            return self._parse(exact)
+
+        all_files = list(self.dir.glob("*.json"))
+
+        # 2. ID 前缀匹配
+        prefix_matches = [f for f in all_files if f.stem.startswith(id_or_name)]
+        if prefix_matches:
+            return self._parse(prefix_matches[0])
+
+        # 3. 名称匹配
+        for f in all_files:
+            try:
+                data = json.loads(f.read_text(encoding="utf-8"))
+                if data.get("name") == id_or_name:
+                    return self._parse(f)
+            except (json.JSONDecodeError, OSError):
+                continue
+
+        raise FileNotFoundError(f"找不到会话: {id_or_name}")
 
     def list(self) -> list[SessionSummary]:
-        raise NotImplementedError  # T-18 实现
+        """列出所有会话摘要，按 updated_at 降序。"""
+        summaries: list[SessionSummary] = []
+        for path in sorted(self.dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                summaries.append(SessionSummary(
+                    id=data["id"],
+                    name=data.get("name", ""),
+                    updated_at=data.get("updated_at", ""),
+                    step_count=len(data.get("messages", [])),
+                ))
+            except (json.JSONDecodeError, KeyError, OSError):
+                continue
+        return summaries
+
+    def _parse(self, path: Path) -> Session:
+        """从 JSON 文件解析 Session 对象。"""
+        data = json.loads(path.read_text(encoding="utf-8"))
+        wm_data = data.pop("working_memory", {})
+        fields = {k: v for k, v in data.items() if k in Session.__dataclass_fields__}
+        session = Session(**fields)
+        session.working_memory = WorkingMemory.from_dict(wm_data)
+        return session
