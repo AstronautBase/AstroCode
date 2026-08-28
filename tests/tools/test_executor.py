@@ -131,6 +131,45 @@ class TestToolExecutor:
         assert not asked  # 未调用回调
 
 
+    # ── plan 模式危险命令（T-10）────────────────────────────
+
+    def test_plan_mode_dangerous_bash_triggers_confirm(self):
+        """plan 模式下危险命令同样触发分级确认。"""
+        state = AgentState(mode=Mode.PLAN)
+        registry = ToolRegistry()
+        asked = []
+        registry.register("bash", lambda command: ToolResult(status="ok", output="ok"), {"name": "bash"})
+        ex = ToolExecutor(state, registry)
+
+        def cb(p: str) -> str:
+            asked.append(p)
+            return "y"
+
+        result = ex.execute("bash", {"command": "rm -rf /tmp/test"}, confirm_callback=cb)
+        assert result.status == "ok"
+        assert asked, "plan 模式危险命令应触发确认回调"
+
+    def test_plan_mode_dangerous_bash_denied(self):
+        """plan 模式下拒绝危险命令，返回 error。"""
+        state = AgentState(mode=Mode.PLAN)
+        registry = ToolRegistry()
+        registry.register("bash", lambda command: ToolResult(status="ok", output=""), {"name": "bash"})
+        ex = ToolExecutor(state, registry)
+        result = ex.execute("bash", {"command": "sudo reboot"}, confirm_callback=lambda _: "n")
+        assert result.status == "error"
+
+    def test_plan_mode_safe_bash_no_confirm(self):
+        """plan 模式下非危险命令直接执行，不触发确认。"""
+        state = AgentState(mode=Mode.PLAN)
+        registry = ToolRegistry()
+        registry.register("bash", lambda command: ToolResult(status="ok", output="ok"), {"name": "bash"})
+        ex = ToolExecutor(state, registry)
+        asked = []
+        result = ex.execute("bash", {"command": "ls -la"}, confirm_callback=lambda p: asked.append(p) or "n")
+        assert result.status == "ok"
+        assert not asked, "plan 模式安全命令不应触发确认"
+
+
 class TestToolResultToMessage:
     def test_ok_sends_output(self):
         r = ToolResult(status="ok", output="hello")

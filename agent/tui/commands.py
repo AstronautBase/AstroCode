@@ -52,8 +52,9 @@ class CommandRouter:
 
     def _cmd_mode(self, args: str) -> None:
         if not args:
-            new_mode = self.state.cycle_mode()
-            self.renderer.print_status(f"模式已切换为: {new_mode.value}")
+            current = self.state.mode.value
+            options = " | ".join(m.value for m in Mode)
+            self.renderer.print_status(f"当前模式: {current}（可选: {options}）")
             return
         try:
             new_mode = Mode[args.strip().upper()]

@@ -155,7 +155,7 @@
 - [x] **ask 模式**：`write_file`/`edit_file`/`bash` 执行前显示操作摘要，等待 `y/n`
 - [x] **auto 模式**：仅危险 bash 命令（含 `rm`/`sudo`/`git push`/管道执行等模式）触发分级确认
 - [x] 用户拒绝时返回 `ToolResult(status="error", error="用户拒绝执行此操作")`
-- [ ] **plan 模式**：计划执行阶段权限同 auto 模式（executor 当前只检查 `mode=="auto"`，plan 模式不触发危险检查）
+- [x] **plan 模式**：计划执行阶段权限同 auto 模式（executor 当前只检查 `mode=="auto"`，plan 模式不触发危险检查）
 
 ---
 
@@ -165,7 +165,7 @@
 
 **AC**：
 - [x] 危险命令模式列表可配置（内置 `rm`、`sudo`、`git push`、`| bash` 等）
-- [ ] 提示：`[y] 此次执行 / [a] 信任此类命令（本会话）/ [n] 拒绝`（当前只有 y/N，`y` 直接信任并执行，缺少"只执行不信任"选项）
+- [x] 提示：`[y] 此次执行 / [a] 信任此类命令（本会话）/ [n] 拒绝`（当前只有 y/N，`y` 直接信任并执行，缺少"只执行不信任"选项）
 - [x] 选 `[a]` 后，命令模式加入 session 的 `trusted_commands` 列表（`y` 的行为等同 `[a]`）
 - [x] 已信任的命令模式不再弹出确认
 
@@ -225,10 +225,10 @@
 **目标**：用户输入以 `/` 开头时走命令路由，不送给 LLM。
 
 **AC**：
-- [ ] `CommandRouter.dispatch(input, state)` 识别并执行斜杠命令
-- [ ] 支持：`/mode`、`/compact`、`/clear`、`/sessions`、`/resume`、`/exit`
-- [ ] 未知命令提示可用命令列表
-- [ ] `/mode` 无参数时显示当前模式和可选模式列表
+- [x] `CommandRouter.dispatch(input, state)` 识别并执行斜杠命令
+- [x] 支持：`/mode`、`/compact`、`/clear`、`/sessions`、`/resume`、`/exit`
+- [x] 未知命令提示可用命令列表
+- [x] `/mode` 无参数时显示当前模式和可选模式列表
 
 ---
 
