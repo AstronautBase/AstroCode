@@ -38,13 +38,25 @@ class Renderer:
         console.print(f"[dim green]✓ {tool_name}: {preview}[/dim green]")
 
     def render_plan(self, plan) -> None:
-        """渲染计划步骤列表（带状态图标）。"""
-        # T-14: 计划渲染占位
-        steps = plan.get("steps", []) if isinstance(plan, dict) else []
-        for i, step in enumerate(steps, 1):
+        """渲染计划步骤列表（带状态图标）。接受 Plan 对象或 dict。"""
+        from rich.panel import Panel as RichPanel
+
+        if isinstance(plan, dict):
+            goal = plan.get("goal", "")
+            steps = plan.get("steps", [])
+        else:
+            goal = getattr(plan, "goal", "")
+            steps = getattr(plan, "steps", [])
+
+        lines = []
+        for step in steps:
             status = step.get("status", "pending")
             icon = STATUS_ICONS.get(status, "?")
-            console.print(f"  {icon} {i}. {step.get('description', '')}")
+            desc = step.get("desc", step.get("description", ""))
+            lines.append(f"  {icon} {step.get('id', '?')}. {desc}")
+
+        content = "\n".join(lines) if lines else "（无步骤）"
+        console.print(RichPanel(content, title=f"计划：{goal}", border_style="cyan"))
 
     def print_status(self, message: str) -> None:
         console.print(f"[dim]{message}[/dim]")

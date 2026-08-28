@@ -2,7 +2,17 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+
+from agent.core.logger import get_logger
+
+log = get_logger(__name__)
+
+PLAN_SYSTEM = (
+    "你是计划生成助手。用户提出任务后，你必须且只能返回如下 JSON，不包含任何其他内容：\n"
+    '{"goal": "任务目标", "steps": [{"id": 1, "desc": "步骤描述", "status": "pending"}]}'
+)
 
 
 @dataclass
@@ -28,4 +38,30 @@ class Planner:
         调用 LLM（不传 tools），要求返回 JSON 格式计划。
         LLM 返回非合法 JSON 时重试一次，仍失败则抛出 ValueError。
         """
-        raise NotImplementedError  # T-12 实现
+        msgs = [
+            {"role": "system", "content": PLAN_SYSTEM},
+            {"role": "user", "content": user_request},
+        ]
+        log.debug("生成计划：%s", user_request[:100])
+        resp = self.llm.chat(msgs, tools=None)
+
+        for attempt in range(2):
+            try:
+                data = json.loads(resp["content"])
+                plan = Plan.from_dict(data)
+                log.info("计划生成成功：%d 步", len(plan.steps))
+                return plan
+            except (json.JSONDecodeError, KeyError, TypeError) as e:
+                log.warning("计划 JSON 解析失败（第 %d 次）: %s", attempt + 1, e)
+                if attempt == 0:
+                    retry_msg = {
+                        "role": "user",
+                        "content": "请只返回 JSON，不要包含其他文字。格式：{\"goal\":\"...\",\"steps\":[{\"id\":1,\"desc\":\"...\",\"status\":\"pending\"}]}",
+                    }
+                    resp = self.llm.chat(msgs + [resp, retry_msg], tools=None)
+                else:
+                    raise ValueError(
+                        f"计划生成失败：LLM 未返回合法 JSON（两次尝试均失败）"
+                    ) from e
+        # 不应到达此处
+        raise ValueError("计划生成失败")
