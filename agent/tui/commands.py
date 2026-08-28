@@ -16,10 +16,11 @@ COMMANDS = {
 
 
 class CommandRouter:
-    def __init__(self, state: AgentState, loop, renderer):
+    def __init__(self, state: AgentState, loop, renderer, store=None):
         self.state = state
         self.loop = loop
         self.renderer = renderer
+        self.store = store
 
     def is_command(self, text: str) -> bool:
         return text.strip().startswith("/")
@@ -96,7 +97,23 @@ class CommandRouter:
         self.renderer.print_status("对话历史已清空。")
 
     def _cmd_rename(self, args: str) -> None:
-        self.renderer.print_status("会话重命名功能待实现（T-19）")
+        if not args.strip():
+            self.renderer.print_error("用法：/rename <新名称>")
+            return
+        self.state.session_name = args.strip()
+        self.renderer.print_status(f"会话已重命名为：{self.state.session_name}")
+        if self.store:
+            from agent.memory.session import Session
+            session = Session(
+                id=self.state.session_id,
+                name=self.state.session_name,
+                mode=self.state.mode.value,
+                messages=self.loop.messages,
+                working_memory=self.loop.working_memory,
+                trusted_commands=self.state.trusted_commands,
+                todo_items=self.state.todo_items,
+            )
+            self.store.save(session)
 
     def _cmd_exit(self, args: str) -> None:
         raise SystemExit(0)

@@ -42,8 +42,14 @@ def run() -> None:
             log.info("已加载项目记忆 %d 字符", len(loop.project_memory))
         except OSError as e:
             log.warning("读取 project_memory.md 失败: %s", e)
-    router = CommandRouter(state, loop, renderer)
-    _start_prompt_session(state, loop, router, renderer)
+    from agent.memory.session import SessionStore, Session
+    store = SessionStore()
+    session = Session(
+        id=state.session_id,
+        mode=state.mode.value,
+    )
+    router = CommandRouter(state, loop, renderer, store=store)
+    _start_prompt_session(state, loop, router, renderer, store, session)
 
 
 def _build_registry(state: AgentState) -> "ToolRegistry":
@@ -72,11 +78,20 @@ def _make_confirm_callback() -> "Callable[[str], str]":
     return callback
 
 
-def _start_prompt_session(state: AgentState, loop: AgentLoop, router: "CommandRouter", renderer: "Renderer") -> None:
+def _start_prompt_session(
+    state: AgentState,
+    loop: AgentLoop,
+    router: "CommandRouter",
+    renderer: "Renderer",
+    store: "SessionStore",
+    session: "Session",
+) -> None:
     from rich.console import Console
     console = Console()
     console.print(f"[bold]AstroCode[/bold] [dim]模式: {state.mode.value} | /exit 退出 | /mode [ask|plan|auto] 切换模式[/dim]")
     console.print("[dim]" + "─" * 50 + "[/dim]")
+
+    _named = False  # 是否已自动命名
 
     while True:
         try:
@@ -98,6 +113,31 @@ def _start_prompt_session(state: AgentState, loop: AgentLoop, router: "CommandRo
             else:
                 loop.run(user_input)
                 console.print()  # 流式输出后换行
+
+            # T-19：首轮完成后自动命名
+            if not _named and not state.session_name:
+                try:
+                    name_resp = loop.llm.chat([
+                        {"role": "system", "content": "请用不超过10个中文字为这个对话会话起一个简短的名称，只输出名称本身，不要加引号或其他符号。"},
+                        {"role": "user", "content": loop.messages[0]["content"] if loop.messages else "新会话"},
+                    ])
+                    state.session_name = (name_resp.get("content") or "").strip()[:20]
+                except Exception:
+                    pass
+                if not state.session_name:
+                    state.session_name = f"{datetime.now().strftime('%Y%m%d')}-session-{state.session_id[-6:]}"
+                _named = True
+
+            # 持久化会话
+            session.id = state.session_id
+            session.name = state.session_name
+            session.mode = state.mode.value
+            session.messages = loop.messages
+            session.working_memory = loop.working_memory
+            session.trusted_commands = state.trusted_commands
+            session.todo_items = state.todo_items
+            store.save(session)
+
         except KeyboardInterrupt:
             console.print("\n[dim]已中断[/dim]")
         except Exception as e:
