@@ -122,8 +122,9 @@ def _start_prompt_session(
                         {"role": "user", "content": loop.messages[0]["content"] if loop.messages else "新会话"},
                     ])
                     state.session_name = (name_resp.get("content") or "").strip()[:20]
-                except Exception:
-                    pass
+                except Exception as e:
+                    from agent.core.logger import get_logger as _get_logger
+                    _get_logger(__name__).warning("会话自动命名失败: %s", e)
                 if not state.session_name:
                     state.session_name = f"{datetime.now().strftime('%Y%m%d')}-session-{state.session_id[-6:]}"
                 _named = True

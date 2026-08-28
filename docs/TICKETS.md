@@ -312,7 +312,7 @@
   3. 当前模式说明与行为约束
   4. L2 工作记忆摘要（若有 full_summary）
 - [x] system message 在每轮 LLM 调用前重新构建（反映最新状态）
-- [x] 总 system prompt 长度不超过 context_window 的 10%
+- [ ] 总 system prompt 长度不超过 context_window 的 10%
 
 ---
 
