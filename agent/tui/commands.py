@@ -115,7 +115,8 @@ class CommandRouter:
         try:
             self.state.set_mode(Mode[session.mode.upper()])
         except KeyError:
-            pass  # 保持当前模式
+            from agent.core.logger import get_logger as _get_logger
+            _get_logger(__name__).warning("会话模式 '%s' 无效，保持当前模式", session.mode)
 
         last_msg = ""
         if session.messages:
@@ -144,6 +145,11 @@ class CommandRouter:
         self.loop.messages = new_msgs
         self.loop.working_memory = new_wm
         new_tokens = estimate_tokens(new_msgs)
+        if new_tokens == old_tokens:
+            self.renderer.print_status(
+                f"消息数不足（≤{10}条），无需压缩。当前约 {old_tokens} tokens。"
+            )
+            return
         self.renderer.print_status(
             f"已压缩：{old_tokens} → {new_tokens} tokens，摘要已更新。"
         )

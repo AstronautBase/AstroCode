@@ -67,9 +67,13 @@ class SessionStore:
 
     def load(self, id_or_name: str) -> Session:
         """按完整 ID、ID 前缀或名称加载会话，找不到时抛 FileNotFoundError。"""
+        # 安全检查：禁止路径穿越（不允许 / \ .. 等）
+        if any(c in id_or_name for c in ("/", "\\", "..")):
+            raise FileNotFoundError(f"非法会话标识符: {id_or_name}")
+
         # 1. 完整 ID 精确匹配
         exact = self.dir / f"{id_or_name}.json"
-        if exact.exists():
+        if exact.exists() and exact.parent.resolve() == self.dir.resolve():
             return self._parse(exact)
 
         all_files = list(self.dir.glob("*.json"))
@@ -91,9 +95,9 @@ class SessionStore:
         raise FileNotFoundError(f"找不到会话: {id_or_name}")
 
     def list(self) -> list[SessionSummary]:
-        """列出所有会话摘要，按 updated_at 降序。"""
+        """列出所有会话摘要，按 updated_at 降序（ISO 字符串字典序即时间序）。"""
         summaries: list[SessionSummary] = []
-        for path in sorted(self.dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        for path in self.dir.glob("*.json"):
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 summaries.append(SessionSummary(
@@ -104,6 +108,7 @@ class SessionStore:
                 ))
             except (json.JSONDecodeError, KeyError, OSError):
                 continue
+        summaries.sort(key=lambda s: s.updated_at, reverse=True)
         return summaries
 
     def _parse(self, path: Path) -> Session:

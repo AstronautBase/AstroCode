@@ -38,7 +38,9 @@ class WorkingMemory:
         has_content = any([
             self.current_goal,
             self.completed_steps,
+            self.key_decisions,
             self.failed_attempts,
+            self.todo_items,
             self.full_summary,
         ])
         if not has_content:
@@ -61,6 +63,18 @@ class WorkingMemory:
             lines.append("\n失败尝试：")
             for f in self.failed_attempts[-5:]:
                 lines.append(f"  - {f}")
+
+        if self.key_decisions:
+            lines.append("\n关键决策：")
+            for d in self.key_decisions[-5:]:
+                lines.append(f"  - {d}")
+
+        if self.todo_items:
+            pending = [t for t in self.todo_items if not t.get("done")]
+            if pending:
+                lines.append("\n待办事项：")
+                for t in pending[:10]:
+                    lines.append(f"  ☐ {t.get('text', '')}")
 
         return "\n".join(lines)
 

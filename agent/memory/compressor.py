@@ -55,17 +55,32 @@ def compress(
         {"role": "user", "content": "请总结以上对话历史。"},
     ]
 
+    original_tokens = estimate_tokens(messages)
+
     response = llm_client.chat(summary_prompt)
     summary = response.get("content", "")
+
+    # 确保压缩后 token 数低于原来 50%：若摘要过长则截断
+    summary_message: dict = {
+        "role": "system",
+        "content": f"[压缩摘要]\n{summary}",
+    }
+    new_msgs = [summary_message] + recent_messages
+    if estimate_tokens(new_msgs) > original_tokens * 0.5:
+        # 计算允许摘要占用的最大字符数（目标：压缩后总量 ≤ 原来 40%）
+        target_tokens = int(original_tokens * 0.4)
+        recent_tokens = estimate_tokens(recent_messages)
+        max_summary_tokens = max(50, target_tokens - recent_tokens)
+        max_summary_chars = max_summary_tokens * 3
+        summary = summary[:max_summary_chars] + "…（摘要已截断）"
+        summary_message = {
+            "role": "system",
+            "content": f"[压缩摘要]\n{summary}",
+        }
+        new_msgs = [summary_message] + recent_messages
 
     # 更新工作记忆（保留已有字段，只更新 full_summary）
     import dataclasses
     updated_wm = dataclasses.replace(working_memory, full_summary=summary)
 
-    # 将旧消息替换为单条 system 摘要消息
-    summary_message: dict = {
-        "role": "system",
-        "content": f"[压缩摘要]\n{summary}",
-    }
-
-    return [summary_message] + recent_messages, updated_wm
+    return new_msgs, updated_wm

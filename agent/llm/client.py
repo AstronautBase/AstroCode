@@ -17,11 +17,18 @@ class LLMClient:
         self._client = OpenAI(api_key=config.api_key, base_url=config.base_url)
         self._model = config.model
 
-    def chat(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
+    def chat(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None = None,
+        max_tokens: int | None = None,
+    ) -> dict:
         """非流式调用，返回 assistant message dict（含 content 和 tool_calls）。"""
         kwargs: dict = {"model": self._model, "messages": messages}
         if tools:
             kwargs["tools"] = tools
+        if max_tokens is not None:
+            kwargs["max_tokens"] = max_tokens
 
         log.debug("→ LLM 请求 model=%s messages=%d tools=%d",
                   self._model, len(messages), len(tools) if tools else 0)

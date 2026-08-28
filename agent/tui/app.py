@@ -109,7 +109,7 @@ def _start_prompt_session(
 
         try:
             if state.mode == Mode.PLAN:
-                _handle_plan_mode(user_input, loop, renderer, state, console)
+                _handle_plan_mode(user_input, loop, renderer, state, console, session)
             else:
                 loop.run(user_input)
                 console.print()  # 流式输出后换行
@@ -117,16 +117,19 @@ def _start_prompt_session(
             # T-19：首轮完成后自动命名
             if not _named and not state.session_name:
                 try:
-                    name_resp = loop.llm.chat([
-                        {"role": "system", "content": "请用不超过10个中文字为这个对话会话起一个简短的名称，只输出名称本身，不要加引号或其他符号。"},
-                        {"role": "user", "content": loop.messages[0]["content"] if loop.messages else "新会话"},
-                    ])
-                    state.session_name = (name_resp.get("content") or "").strip()[:20]
+                    name_resp = loop.llm.chat(
+                        [
+                            {"role": "system", "content": "请用不超过10个中文字为这个对话会话起一个简短的名称，只输出名称本身，不要加引号或其他符号。"},
+                            {"role": "user", "content": loop.messages[0]["content"] if loop.messages else "新会话"},
+                        ],
+                        max_tokens=20,
+                    )
+                    state.session_name = (name_resp.get("content") or "").strip()[:10]
                 except Exception as e:
                     from agent.core.logger import get_logger as _get_logger
                     _get_logger(__name__).warning("会话自动命名失败: %s", e)
                 if not state.session_name:
-                    state.session_name = f"{datetime.now().strftime('%Y%m%d')}-session-{state.session_id[-6:]}"
+                    state.session_name = f"{datetime.now().strftime('%Y%m%d')}-session-{state.session_id[:6]}"
                 _named = True
 
             # 持久化会话
@@ -151,6 +154,7 @@ def _handle_plan_mode(
     renderer: "Renderer",
     state: AgentState,
     console: "Console",
+    session: "Session",
 ) -> None:
     """Plan 模式：生成计划 → 用户审批 → 逐步执行。"""
     import json
@@ -256,6 +260,7 @@ def _handle_plan_mode(
             else:
                 tracker.complete_step(step["id"])
     finally:
+        session.plan = plan.to_dict()  # 持久化最终计划状态（含步骤完成情况）
         state.current_plan = None
 
     renderer.print_status("计划执行完成")

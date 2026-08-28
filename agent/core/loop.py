@@ -46,7 +46,8 @@ class AgentLoop:
     def _build_system_message(self) -> dict | None:
         """构建当前轮次的 system message（每轮重建）。"""
         content = SystemPromptBuilder.build(
-            self.state, self.working_memory, self.project_memory
+            self.state, self.working_memory, self.project_memory,
+            context_window=self.config.context_window,
         )
         return {"role": "system", "content": content} if content else None
 
@@ -68,6 +69,7 @@ class AgentLoop:
 
         log.info("用户输入: %s", user_input[:120])
         self.messages.append({"role": "user", "content": user_input})
+        self.working_memory.current_goal = user_input  # T-17：记录当前目标
         self.state.reset_steps()
 
         tools = self.registry.to_openai_tools() or None
@@ -116,6 +118,19 @@ class AgentLoop:
 
                 # T-17：工具调用后增量更新工作记忆
                 self.working_memory.update(name, args, result)
+                # 同步 todo 列表到工作记忆（authoritative source 在 state）
+                self.working_memory.todo_items = list(self.state.todo_items)
+                # T-21：write_file 写入 project_memory.md 后立即刷新缓存
+                if name == "write_file" and result.status == "ok":
+                    if str(args.get("path", "")).endswith("project_memory.md"):
+                        from pathlib import Path as _Path
+                        _pm = _Path("project_memory.md")
+                        if _pm.exists():
+                            try:
+                                self.project_memory = _pm.read_text(encoding="utf-8")
+                                log.info("已重新加载项目记忆 %d 字符", len(self.project_memory))
+                            except OSError as e:
+                                log.warning("重新加载项目记忆失败: %s", e)
 
                 self.messages.append(result.to_tool_message(tc["id"]))
 

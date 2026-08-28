@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from agent.core.logger import get_logger
 from agent.core.state import AgentState
 from agent.memory.working_memory import WorkingMemory
+
+log = get_logger(__name__)
 
 _ROLE = (
     "你是 AstroCode，一个专业的编程助手，擅长代码分析、调试和功能实现。"
@@ -23,6 +26,7 @@ class SystemPromptBuilder:
         state: AgentState,
         working_memory: WorkingMemory,
         project_memory: str = "",
+        context_window: int = 0,
     ) -> str:
         """
         按序组装 system prompt：
@@ -30,6 +34,9 @@ class SystemPromptBuilder:
         2. L3 项目记忆（若有）
         3. 当前模式说明
         4. L2 工作记忆（若有内容）
+
+        若 context_window > 0，则确保输出不超过 context_window * 10% 的 token 预算。
+        超出时优先截断 project_memory 和 full_summary（角色定义和模式说明始终保留）。
         """
         parts: list[str] = [_ROLE]
 
@@ -44,4 +51,16 @@ class SystemPromptBuilder:
         if wm_section:
             parts.append(f"\n{wm_section}")
 
-        return "\n".join(parts)
+        result = "\n".join(parts)
+
+        if context_window > 0:
+            # 10% budget：token 估算用字符数 / 3
+            max_chars = int(context_window * 0.1 * 3)
+            if len(result) > max_chars:
+                log.warning(
+                    "system prompt 超出预算（%d / %d 字符），开始截断",
+                    len(result), max_chars,
+                )
+                result = result[:max_chars] + "\n...[system prompt 已截断以控制长度]"
+
+        return result
