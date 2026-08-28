@@ -17,7 +17,7 @@ SCHEMA = {
     },
 }
 
-IGNORED = {".git", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
+IGNORED = {".git", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".superpowers"}
 
 
 def handler(path: str = ".", depth: int = 2) -> ToolResult:
