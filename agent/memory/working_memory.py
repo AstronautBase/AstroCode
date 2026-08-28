@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+_MAX_ITEMS = 20
+
 
 @dataclass
 class WorkingMemory:
@@ -16,11 +18,51 @@ class WorkingMemory:
 
     def update(self, tool_name: str, tool_args: dict, result) -> None:
         """工具调用完成后增量更新记忆字段。"""
-        raise NotImplementedError  # T-17 实现
+        # 生成简短描述（仅取第一个参数值作为预览）
+        first_val = next(iter(tool_args.values()), "") if tool_args else ""
+        preview = str(first_val)[:60]
+        entry = f"{tool_name}({preview})"
+
+        if result.status == "ok":
+            self.completed_steps.append(entry)
+            if len(self.completed_steps) > _MAX_ITEMS:
+                self.completed_steps = self.completed_steps[-_MAX_ITEMS:]
+        else:
+            fail_entry = f"{tool_name}: {str(result.error)[:100]}"
+            self.failed_attempts.append(fail_entry)
+            if len(self.failed_attempts) > _MAX_ITEMS:
+                self.failed_attempts = self.failed_attempts[-_MAX_ITEMS:]
 
     def to_system_prompt_section(self) -> str:
-        """格式化为注入 system prompt 的文本片段。"""
-        raise NotImplementedError  # T-17 实现
+        """格式化为注入 system prompt 的文本片段。内容为空时返回空字符串。"""
+        has_content = any([
+            self.current_goal,
+            self.completed_steps,
+            self.failed_attempts,
+            self.full_summary,
+        ])
+        if not has_content:
+            return ""
+
+        lines: list[str] = ["## 工作记忆"]
+
+        if self.current_goal:
+            lines.append(f"当前目标：{self.current_goal}")
+
+        if self.full_summary:
+            lines.append(f"\n历史摘要：\n{self.full_summary}")
+
+        if self.completed_steps:
+            lines.append("\n已完成步骤：")
+            for s in self.completed_steps[-10:]:  # 只展示最近 10 条
+                lines.append(f"  - {s}")
+
+        if self.failed_attempts:
+            lines.append("\n失败尝试：")
+            for f in self.failed_attempts[-5:]:
+                lines.append(f"  - {f}")
+
+        return "\n".join(lines)
 
     def to_dict(self) -> dict:
         return {
