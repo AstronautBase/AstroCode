@@ -312,7 +312,7 @@
   3. 当前模式说明与行为约束
   4. L2 工作记忆摘要（若有 full_summary）
 - [x] system message 在每轮 LLM 调用前重新构建（反映最新状态）
-- [ ] 总 system prompt 长度不超过 context_window 的 10%
+- [x] 总 system prompt 长度不超过 context_window 的 10%
 
 ---
 
@@ -362,10 +362,10 @@
 **目标**：`/resume` 命令加载历史会话，agent 继续之前的上下文。
 
 **AC**：
-- [ ] `/resume <id或名称>` 加载指定会话的 messages、working_memory、mode、trusted_commands
-- [ ] 加载后打印会话摘要（名称、创建时间、步数、最后一条消息摘要）
-- [ ] `/sessions` 列出所有历史会话（富文本表格：id 前缀、名称、时间、步数）
-- [ ] 会话文件损坏时报错并允许用户选择其他会话
+- [x] `/resume <id或名称>` 加载指定会话的 messages、working_memory、mode、trusted_commands
+- [x] 加载后打印会话摘要（名称、创建时间、步数、最后一条消息摘要）
+- [x] `/sessions` 列出所有历史会话（富文本表格：id 前缀、名称、时间、步数）
+- [x] 会话文件损坏时报错并允许用户选择其他会话
 
 ---
 
@@ -374,11 +374,11 @@
 **目标**：所有边缘情况有友好处理，不出现未捕获异常。
 
 **AC**：
-- [ ] LLM API 连接失败：打印错误原因，询问用户是否重试
-- [ ] LLM 返回非法 tool_call JSON：返回解析错误 tool_result 给模型，不崩溃
-- [ ] 工具路径越界（访问 `../../` 等）：返回"拒绝访问项目目录外的路径"错误
-- [ ] plan 模式计划 JSON 解析失败：提示用户，重新生成或手动输入
-- [ ] 所有 `except Exception` 处记录错误信息而非静默吞掉
+- [x] LLM API 连接失败：打印错误原因，询问用户是否重试
+- [x] LLM 返回非法 tool_call JSON：返回解析错误 tool_result 给模型，不崩溃
+- [x] 工具路径越界（访问 `../../` 等）：返回"拒绝访问项目目录外的路径"错误
+- [x] plan 模式计划 JSON 解析失败：提示用户，重新生成或手动输入
+- [x] 所有 `except Exception` 处记录错误信息而非静默吞掉
 
 ---
 
@@ -387,8 +387,8 @@
 **目标**：`/compact` 命令触发压缩，用户能看到压缩发生了什么。
 
 **AC**：
-- [ ] `/compact` 打印"正在压缩上下文..."，完成后打印"已压缩：{旧token数} → {新token数} tokens，摘要已更新"
-- [ ] 压缩后工作记忆的 `full_summary` 显示在输出区（可查阅）
+- [x] `/compact` 打印"正在压缩上下文..."，完成后打印"已压缩：{旧token数} → {新token数} tokens，摘要已更新"
+- [x] 压缩后工作记忆的 `full_summary` 显示在输出区（可查阅）
 
 ---
 

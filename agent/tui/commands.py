@@ -103,6 +103,13 @@ class CommandRouter:
             return
         except Exception as e:
             self.renderer.print_error(f"加载会话失败: {e}")
+            if self.store:
+                others = self.store.list()
+                if others:
+                    lines = ["可用会话："] + [
+                        f"  {s.id[-10:]}  {s.name or '（未命名）'}" for s in others
+                    ]
+                    self.renderer.print_status("\n".join(lines) + "\n用 /resume <id> 尝试其他会话。")
             return
 
         # 恢复状态
@@ -122,9 +129,11 @@ class CommandRouter:
         if session.messages:
             last_msg = session.messages[-1].get("content", "")[:80]
 
+        created_at_str = session.created_at[:19].replace("T", " ") if session.created_at else "未知"
         self.renderer.print_status(
             f"已恢复会话「{session.name}」\n"
             f"  ID: {session.id}\n"
+            f"  创建时间: {created_at_str}\n"
             f"  消息数: {len(session.messages)}\n"
             f"  最后消息: {last_msg}"
         )
