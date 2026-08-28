@@ -65,10 +65,68 @@ class CommandRouter:
             self.renderer.print_error(f"未知模式 '{args}'。可用：ask、plan、auto")
 
     def _cmd_sessions(self, args: str) -> None:
-        self.renderer.print_status("会话管理功能待实现（T-26）")
+        if not self.store:
+            self.renderer.print_status("会话持久化未启用。")
+            return
+        summaries = self.store.list()
+        if not summaries:
+            self.renderer.print_status("暂无历史会话。")
+            return
+        from rich.console import Console
+        from rich.table import Table
+        console = Console()
+        table = Table(title="历史会话", show_header=True)
+        table.add_column("ID（前缀）", style="cyan")
+        table.add_column("名称")
+        table.add_column("更新时间")
+        table.add_column("消息数", justify="right")
+        for s in summaries:
+            table.add_row(
+                s.id[-10:],
+                s.name or "（未命名）",
+                s.updated_at[:19].replace("T", " "),
+                str(s.step_count),
+            )
+        console.print(table)
 
     def _cmd_resume(self, args: str) -> None:
-        self.renderer.print_status("会话恢复功能待实现（T-26）")
+        if not self.store:
+            self.renderer.print_status("会话持久化未启用。")
+            return
+        if not args.strip():
+            self.renderer.print_error("用法：/resume <id或名称>")
+            return
+        try:
+            session = self.store.load(args.strip())
+        except FileNotFoundError:
+            self.renderer.print_error(f"找不到会话: {args.strip()}")
+            return
+        except Exception as e:
+            self.renderer.print_error(f"加载会话失败: {e}")
+            return
+
+        # 恢复状态
+        self.loop.messages = session.messages
+        self.loop.working_memory = session.working_memory
+        self.state.session_id = session.id
+        self.state.session_name = session.name
+        self.state.trusted_commands = session.trusted_commands
+        self.state.todo_items = session.todo_items
+        try:
+            self.state.set_mode(Mode[session.mode.upper()])
+        except KeyError:
+            pass  # 保持当前模式
+
+        last_msg = ""
+        if session.messages:
+            last_msg = session.messages[-1].get("content", "")[:80]
+
+        self.renderer.print_status(
+            f"已恢复会话「{session.name}」\n"
+            f"  ID: {session.id}\n"
+            f"  消息数: {len(session.messages)}\n"
+            f"  最后消息: {last_msg}"
+        )
 
     def _cmd_compact(self, args: str) -> None:
         from agent.memory.compressor import compress, estimate_tokens, should_compress

@@ -147,3 +147,60 @@ class TestCompactCommand:
         )
         router.dispatch("/compact")
         assert loop.messages == new_msgs
+
+
+# ─── /sessions + /resume 测试 ─────────────────────────────────────────────
+
+class TestSessionsCommand:
+    def _make_router(self, store=None):
+        from unittest.mock import MagicMock
+        from agent.tui.commands import CommandRouter
+        from agent.core.state import AgentState, Mode
+        state = AgentState(mode=Mode.AUTO)
+        state.session_id = "sess_20260828_aabbcc"
+        loop = MagicMock()
+        loop.messages = []
+        loop.working_memory = MagicMock()
+        renderer = MagicMock()
+        return CommandRouter(state, loop, renderer, store=store), loop, renderer, state
+
+    def test_sessions_no_store_prints_status(self):
+        router, _, renderer, _ = self._make_router(store=None)
+        router.dispatch("/sessions")
+        renderer.print_status.assert_called()
+
+    def test_sessions_empty_store_prints_status(self):
+        from unittest.mock import MagicMock
+        store = MagicMock()
+        store.list.return_value = []
+        router, _, renderer, _ = self._make_router(store=store)
+        router.dispatch("/sessions")
+        renderer.print_status.assert_called()
+
+    def test_resume_no_args_prints_error(self):
+        router, _, renderer, _ = self._make_router(store=MagicMock())
+        router.dispatch("/resume")
+        renderer.print_error.assert_called()
+
+    def test_resume_not_found_prints_error(self):
+        from unittest.mock import MagicMock
+        store = MagicMock()
+        store.load.side_effect = FileNotFoundError("not found")
+        router, _, renderer, _ = self._make_router(store=store)
+        router.dispatch("/resume some-id")
+        renderer.print_error.assert_called()
+
+    def test_resume_restores_loop_messages(self):
+        from unittest.mock import MagicMock
+        from agent.memory.session import Session
+        from agent.memory.working_memory import WorkingMemory
+        session = Session()
+        session.messages = [{"role": "user", "content": "hello"}]
+        session.working_memory = WorkingMemory(completed_steps=["done"])
+        session.trusted_commands = ["rm"]
+        store = MagicMock()
+        store.load.return_value = session
+        router, loop, renderer, state = self._make_router(store=store)
+        router.dispatch("/resume my-session")
+        assert loop.messages == session.messages
+        assert state.trusted_commands == ["rm"]

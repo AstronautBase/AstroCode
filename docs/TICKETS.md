@@ -243,9 +243,9 @@
 **目标**：每次工具调用后自动更新工作记忆，无需额外 LLM 调用。
 
 **AC**：
-- [ ] `WorkingMemory` dataclass 含：`current_goal`、`completed_steps: list[str]`、`key_decisions: list[str]`、`failed_attempts: list[str]`、`todo_items: list[dict]`、`full_summary: str | None`
-- [ ] `update(tool_name, tool_args, tool_result)` 按规则增量更新（工具成功 → 加入 completed_steps；工具失败 → 加入 failed_attempts）
-- [ ] `to_system_prompt_section() -> str` 将工作记忆格式化为 system prompt 片段
+- [x] `WorkingMemory` dataclass 含：`current_goal`、`completed_steps: list[str]`、`key_decisions: list[str]`、`failed_attempts: list[str]`、`todo_items: list[dict]`、`full_summary: str | None`
+- [x] `update(tool_name, tool_args, tool_result)` 按规则增量更新（工具成功 → 加入 completed_steps；工具失败 → 加入 failed_attempts）
+- [x] `to_system_prompt_section() -> str` 将工作记忆格式化为 system prompt 片段
 
 ---
 
@@ -254,11 +254,11 @@
 **目标**：每轮对话后将会话状态序列化到 `sessions/` 目录。
 
 **AC**：
-- [ ] `Session` 含：`id`、`name`、`created_at`、`updated_at`、`mode`、`messages`、`working_memory`、`plan`、`trusted_commands`、`todo_items`
-- [ ] `SessionStore.save(session)` 写入 `sessions/{id}.json`
-- [ ] `SessionStore.load(id_or_name) -> Session` 支持按 id 和名称加载
-- [ ] `SessionStore.list() -> list[SessionSummary]` 返回所有会话摘要（id、name、updated_at、step_count）
-- [ ] 写入失败（磁盘满等）不崩溃，打印警告
+- [x] `Session` 含：`id`、`name`、`created_at`、`updated_at`、`mode`、`messages`、`working_memory`、`plan`、`trusted_commands`、`todo_items`
+- [x] `SessionStore.save(session)` 写入 `sessions/{id}.json`
+- [x] `SessionStore.load(id_or_name) -> Session` 支持按 id 和名称加载
+- [x] `SessionStore.list() -> list[SessionSummary]` 返回所有会话摘要（id、name、updated_at、step_count）
+- [x] 写入失败（磁盘满等）不崩溃，打印警告
 
 ---
 
@@ -267,9 +267,9 @@
 **目标**：首次回复后异步生成会话名称，用户可修改。
 
 **AC**：
-- [ ] 首轮对话完成后，用一次轻量 LLM 调用（`max_tokens=20`）生成 ≤10 字名称
-- [ ] 名称生成失败时回退为 `{date}-session-{id[:6]}`
-- [ ] `/rename <name>` 命令更新当前会话名称并保存
+- [x] 首轮对话完成后，用一次轻量 LLM 调用（`max_tokens=20`）生成 ≤10 字名称
+- [x] 名称生成失败时回退为 `{date}-session-{id[:6]}`
+- [x] `/rename <name>` 命令更新当前会话名称并保存
 
 ---
 
@@ -278,14 +278,14 @@
 **目标**：token 超预算时自动压缩，手动 `/compact` 也可触发。
 
 **AC**：
-- [ ] `TokenEstimator.count(messages) -> int` 用 `len(json.dumps(messages)) / 3` 近似
-- [ ] `Compressor.should_compress(messages, config) -> bool` 检查是否超预算
-- [ ] `Compressor.compress(messages, working_memory) -> (new_messages, updated_wm)` 流程：
+- [x] `TokenEstimator.count(messages) -> int` 用 `len(json.dumps(messages)) / 3` 近似
+- [x] `Compressor.should_compress(messages, config) -> bool` 检查是否超预算
+- [x] `Compressor.compress(messages, working_memory) -> (new_messages, updated_wm)` 流程：
   1. 保留最近 10 条消息
   2. 用 LLM 将其余消息总结为 `full_summary`，更新 `working_memory.full_summary`
   3. 将旧消息替换为单条 `{"role": "system", "content": "[压缩摘要]\n{full_summary}"}` 消息
-- [ ] 压缩后 messages token 数低于原来 50%
-- [ ] `/compact` 命令调用同样流程
+- [x] 压缩后 messages token 数低于原来 50%
+- [x] `/compact` 命令调用同样流程
 
 ---
 
@@ -294,10 +294,10 @@
 **目标**：启动时读取项目记忆文件，注入 system prompt；agent 可写入新记忆。
 
 **AC**：
-- [ ] 启动时检查当前目录下 `project_memory.md`，存在则读取全文
-- [ ] 内容作为 system prompt 的第一节注入（优先于其他上下文）
-- [ ] `project_memory.md` 不存在时静默跳过（不报错）
-- [ ] agent 可通过 `write_file("project_memory.md", ...)` 工具更新此文件（无需特殊处理）
+- [x] 启动时检查当前目录下 `project_memory.md`，存在则读取全文
+- [x] 内容作为 system prompt 的第一节注入（优先于其他上下文）
+- [x] `project_memory.md` 不存在时静默跳过（不报错）
+- [x] agent 可通过 `write_file("project_memory.md", ...)` 工具更新此文件（无需特殊处理）
 
 ---
 
@@ -306,13 +306,13 @@
 **目标**：将所有 system prompt 片段（L3、L2、模式说明、工具说明）组装为最终 system message。
 
 **AC**：
-- [ ] `SystemPromptBuilder.build(state, working_memory, project_memory) -> str` 按序拼接：
+- [x] `SystemPromptBuilder.build(state, working_memory, project_memory) -> str` 按序拼接：
   1. 角色定义（"你是一个编程助手..."）
   2. L3 项目记忆（若有）
   3. 当前模式说明与行为约束
   4. L2 工作记忆摘要（若有 full_summary）
-- [ ] system message 在每轮 LLM 调用前重新构建（反映最新状态）
-- [ ] 总 system prompt 长度不超过 context_window 的 10%
+- [x] system message 在每轮 LLM 调用前重新构建（反映最新状态）
+- [x] 总 system prompt 长度不超过 context_window 的 10%
 
 ---
 
