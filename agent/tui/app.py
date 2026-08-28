@@ -134,7 +134,10 @@ def _start_prompt_session(
                     renderer.print_error(f"LLM 调用失败：{e}")
                     retry = input("是否重试？[y/N] ").strip().lower()
                     if retry == "y":
-                        loop.run(user_input)
+                        try:
+                            loop.run(user_input)
+                        except LLMError as e2:
+                            renderer.print_error(f"重试也失败了：{e2}")
                 console.print()  # 流式输出后换行
 
             # T-19：首轮完成后自动命名

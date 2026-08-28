@@ -11,7 +11,7 @@ from agent.llm.client import LLMClient
 from agent.memory.compressor import compress, should_compress
 from agent.memory.prompt_builder import SystemPromptBuilder
 from agent.memory.working_memory import WorkingMemory
-from agent.tools.executor import ToolExecutor
+from agent.tools.executor import ToolExecutor, ToolResult
 from agent.tools.registry import ToolRegistry
 
 log = get_logger(__name__)
@@ -119,8 +119,7 @@ class AgentLoop:
                 except (KeyError, TypeError) as e:
                     tc_id = tc.get("id", "tool_error") if isinstance(tc, dict) else "tool_error"
                     log.warning("tool_call 结构缺失字段: %s，tc=%s", e, str(tc)[:200])
-                    from agent.tools.executor import ToolResult as _ToolResult
-                    err_result = _ToolResult(status="error", output="", error=f"tool_call 结构无效: {e}")
+                    err_result = ToolResult(status="error", output="", error=f"tool_call 结构无效: {e}")
                     self.messages.append(err_result.to_tool_message(tc_id))
                     continue
 
