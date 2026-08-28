@@ -8,6 +8,7 @@ from agent.core.config import Config
 from agent.core.logger import get_logger
 from agent.core.state import AgentState, Mode
 from agent.llm.client import LLMClient
+from agent.memory.prompt_builder import SystemPromptBuilder
 from agent.memory.working_memory import WorkingMemory
 from agent.tools.executor import ToolExecutor
 from agent.tools.registry import ToolRegistry
@@ -33,12 +34,20 @@ class AgentLoop:
         self.executor = ToolExecutor(state, registry)
         self.working_memory = WorkingMemory()
         self.messages: list[dict] = []
+        self.project_memory: str = ""
         # 回调：供 TUI 层接收流式事件
         self.on_token = on_token or (lambda t: None)
         self.on_tool_start = on_tool_start or (lambda n, a: None)
         self.on_tool_end = on_tool_end or (lambda n, r: None)
         # 权限确认回调：None 时危险操作默认拒绝
         self._confirm_callback = confirm_callback
+
+    def _build_system_message(self) -> dict | None:
+        """构建当前轮次的 system message（每轮重建）。"""
+        content = SystemPromptBuilder.build(
+            self.state, self.working_memory, self.project_memory
+        )
+        return {"role": "system", "content": content} if content else None
 
     def _run_once(self, messages: list[dict], tools: list[dict] | None) -> tuple[str, list[dict]]:
         """运行一轮 LLM 流式调用，返回 (text, tool_calls)，并触发 on_token 回调。"""
@@ -64,8 +73,13 @@ class AgentLoop:
 
         while self.state.step_count < self.config.max_steps:
             step = self.state.step_count + 1
-            log.debug("step=%d 消息数=%d 调用 LLM", step, len(self.messages))
-            text, tool_calls = self._run_once(self.messages, tools)
+
+            # 每轮重建 system message（含最新工作记忆）
+            sys_msg = self._build_system_message()
+            effective_messages = ([sys_msg] + self.messages) if sys_msg else list(self.messages)
+
+            log.debug("step=%d 消息数=%d 调用 LLM", step, len(effective_messages))
+            text, tool_calls = self._run_once(effective_messages, tools)
             assistant_msg: dict = {"role": "assistant", "content": text}
             if tool_calls:
                 assistant_msg["tool_calls"] = tool_calls
@@ -90,6 +104,9 @@ class AgentLoop:
                 outcome = result.output if result.status == "ok" else result.error
                 log.info("工具 %s 结果 status=%s，输出长度=%d", name, result.status, len(outcome))
                 self.on_tool_end(name, outcome)
+
+                # T-17：工具调用后增量更新工作记忆
+                self.working_memory.update(name, args, result)
 
                 self.messages.append(result.to_tool_message(tc["id"]))
 

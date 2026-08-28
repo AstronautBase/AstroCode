@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Callable
 
 from agent.core.config import Config
@@ -20,6 +21,9 @@ def run() -> None:
     log.info("AstroCode 启动 model=%s mode=%s max_steps=%d",
              config.model, config.default_mode, config.max_steps)
     state = AgentState(mode=Mode[config.default_mode.upper()])
+    import uuid
+    from datetime import datetime
+    state.session_id = f"sess_{datetime.now().strftime('%Y%m%d')}_{uuid.uuid4().hex[:6]}"
     renderer = Renderer()
     loop = AgentLoop(
         config=config,
@@ -30,6 +34,14 @@ def run() -> None:
         on_tool_end=renderer.on_tool_end,
         confirm_callback=_make_confirm_callback(),
     )
+    # T-21：加载 L3 项目记忆
+    _pm_path = Path("project_memory.md")
+    if _pm_path.exists():
+        try:
+            loop.project_memory = _pm_path.read_text(encoding="utf-8")
+            log.info("已加载项目记忆 %d 字符", len(loop.project_memory))
+        except OSError as e:
+            log.warning("读取 project_memory.md 失败: %s", e)
     router = CommandRouter(state, loop, renderer)
     _start_prompt_session(state, loop, router, renderer)
 
