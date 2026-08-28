@@ -9,7 +9,7 @@ from typing import Callable
 
 from agent.core.config import Config
 from agent.core.logger import get_logger, setup_logging
-from agent.core.loop import AgentLoop
+from agent.core.loop import AgentLoop, LLMError
 from agent.core.state import AgentState, Mode
 from agent.tui.commands import CommandRouter
 from agent.tui.renderer import Renderer
@@ -128,7 +128,13 @@ def _start_prompt_session(
             if state.mode == Mode.PLAN:
                 _handle_plan_mode(user_input, loop, renderer, state, console, session)
             else:
-                loop.run(user_input)
+                try:
+                    loop.run(user_input)
+                except LLMError as e:
+                    renderer.print_error(f"LLM 调用失败：{e}")
+                    retry = input("是否重试？[y/N] ").strip().lower()
+                    if retry == "y":
+                        loop.run(user_input)
                 console.print()  # 流式输出后换行
 
             # T-19：首轮完成后自动命名

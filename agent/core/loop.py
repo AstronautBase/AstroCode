@@ -17,6 +17,10 @@ from agent.tools.registry import ToolRegistry
 log = get_logger(__name__)
 
 
+class LLMError(RuntimeError):
+    """LLM API 调用失败时抛出。"""
+
+
 class AgentLoop:
     def __init__(
         self,
@@ -55,12 +59,15 @@ class AgentLoop:
         """运行一轮 LLM 流式调用，返回 (text, tool_calls)，并触发 on_token 回调。"""
         text_parts: list[str] = []
         tool_calls: list[dict] = []
-        for item in self.llm.stream(messages, tools):
-            if isinstance(item, str):
-                text_parts.append(item)
-                self.on_token(item)
-            else:
-                tool_calls.append(item)
+        try:
+            for item in self.llm.stream(messages, tools):
+                if isinstance(item, str):
+                    text_parts.append(item)
+                    self.on_token(item)
+                else:
+                    tool_calls.append(item)
+        except Exception as e:
+            raise LLMError(str(e)) from e
         return "".join(text_parts), tool_calls
 
     def run(self, user_input: str) -> str:
@@ -103,11 +110,19 @@ class AgentLoop:
 
             log.debug("step=%d 工具调用数=%d", step, len(tool_calls))
             for tc in tool_calls:
-                name = tc["function"]["name"]
                 try:
-                    args = json.loads(tc["function"]["arguments"])
-                except json.JSONDecodeError:
-                    args = {}
+                    name = tc["function"]["name"]
+                    try:
+                        args = json.loads(tc["function"]["arguments"])
+                    except json.JSONDecodeError:
+                        args = {}
+                except (KeyError, TypeError) as e:
+                    tc_id = tc.get("id", "tool_error") if isinstance(tc, dict) else "tool_error"
+                    log.warning("tool_call 结构缺失字段: %s，tc=%s", e, str(tc)[:200])
+                    from agent.tools.executor import ToolResult as _ToolResult
+                    err_result = _ToolResult(status="error", output="", error=f"tool_call 结构无效: {e}")
+                    self.messages.append(err_result.to_tool_message(tc_id))
+                    continue
 
                 log.info("调用工具 %s，参数=%s", name, str(args)[:200])
                 self.on_tool_start(name, args)

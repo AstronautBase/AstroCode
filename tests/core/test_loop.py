@@ -4,7 +4,7 @@ import json
 import pytest
 from unittest.mock import MagicMock, patch
 from agent.core.config import Config
-from agent.core.loop import AgentLoop
+from agent.core.loop import AgentLoop, LLMError
 from agent.core.state import AgentState, Mode
 from agent.tools.executor import ToolResult
 from agent.tools.registry import ToolRegistry
@@ -115,3 +115,41 @@ class TestAgentLoop:
         loop.run("my question")
         user_msgs = [m for m in loop.messages if m.get("role") == "user"]
         assert any("my question" in m["content"] for m in user_msgs)
+
+    def test_llm_error_raised_on_stream_failure(self):
+        """LLM 流式调用抛异常时，_run_once 将其包装为 LLMError 并向上抛。"""
+        loop = _make_loop([])
+
+        def _failing_stream(messages, tools=None):
+            raise ConnectionError("网络中断")
+            yield  # 使其成为生成器
+
+        loop.llm.stream = _failing_stream
+        with pytest.raises(LLMError, match="网络中断"):
+            loop.run("触发错误")
+
+    def test_malformed_tool_call_appends_error_result(self):
+        """tool_call 缺少 function.name 字段时，追加 error ToolResult 并继续，不崩溃。"""
+        # 构造一个缺少 function 字段的 tool_call
+        malformed_tc = {"id": "bad_call", "type": "function"}  # 无 "function" key
+        text_response = {"role": "assistant", "content": "完成"}
+
+        loop = _make_loop([])
+        call_count = 0
+
+        def _stream_with_malformed(messages, tools=None):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                yield malformed_tc  # 产出结构不完整的 tool_call
+            else:
+                yield "完成"
+
+        loop.llm.stream = _stream_with_malformed
+        result = loop.run("测试畸形 tool_call")
+        # 循环不崩溃，最终返回文字
+        assert result == "完成"
+        # 有一条 role=tool 的错误消息
+        tool_msgs = [m for m in loop.messages if m.get("role") == "tool"]
+        assert len(tool_msgs) == 1
+        assert "无效" in tool_msgs[0]["content"] or "error" in tool_msgs[0].get("content", "")
