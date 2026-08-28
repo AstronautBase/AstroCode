@@ -16,13 +16,14 @@ _WRITE_TOOLS = {"write_file", "edit_file", "bash"}
 
 # 触发分级确认的危险命令模式（键 = 模式字符串）
 DANGEROUS_PATTERNS = {
-    "rm ":        "rm ",
-    "rmdir ":     "rmdir ",
-    "sudo ":      "sudo ",
-    "git push":   "git push",
-    "| bash":     "| bash",
-    "| sh":       "| sh",
-    "wget -O":    "wget -O",
+    "rm ":          "rm ",
+    "rmdir ":       "rmdir ",
+    "sudo ":        "sudo ",
+    "git push":     "git push",
+    "| bash":       "| bash",
+    "| sh":         "| sh",
+    "| python":     "| python",
+    "wget -O":      "wget -O",
     "curl -X POST": "curl -X POST",
 }
 
@@ -68,21 +69,21 @@ class ToolExecutor:
                 return ToolResult(status="error", output="", error="ask 模式下无确认回调，拒绝执行")
             prompt = f"执行 {tool_name}({json.dumps(arguments, ensure_ascii=False)[:80]})？[y/n] "
             if confirm_callback(prompt) != "y":
-                return ToolResult(status="error", output="", error="用户拒绝执行")
+                return ToolResult(status="error", output="", error="用户拒绝执行此操作")
 
-        # auto 模式：危险 bash 命令分级确认
-        if tool_name == "bash" and self.state.mode == Mode.AUTO:
+        # auto/plan 模式：危险 bash 命令分级确认（plan 执行阶段权限同 auto）
+        if tool_name == "bash" and self.state.mode in (Mode.AUTO, Mode.PLAN):
             cmd = arguments.get("command", "")
             matched = self._matched_patterns(cmd)
             if matched and not self._is_trusted(matched):
                 if confirm_callback is None:
-                    return ToolResult(status="error", output="", error="auto 模式下无确认回调，拒绝执行危险命令")
+                    return ToolResult(status="error", output="", error="无确认回调，拒绝执行危险命令")
                 prompt = f"[危险命令] {cmd}\n确认执行？[y]一次 / [a]始终信任 / [n]拒绝 > "
                 answer = confirm_callback(prompt)
                 if answer == "a":
                     self.state.trusted_commands.extend(matched)
                 elif answer != "y":
-                    return ToolResult(status="error", output="", error="用户拒绝执行危险命令")
+                    return ToolResult(status="error", output="", error="用户拒绝执行此操作")
 
         try:
             return entry.handler(**arguments)

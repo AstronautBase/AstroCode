@@ -23,7 +23,10 @@ IGNORED = {".git", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cache"
 def handler(path: str = ".", depth: int = 2) -> ToolResult:
     try:
         depth = min(max(depth, 0), 5)
+        cwd = Path.cwd().resolve()
         root = Path(path).resolve()
+        if not root.is_relative_to(cwd):
+            return ToolResult(status="error", output="", error="拒绝访问项目目录外的路径")
         if not root.exists():
             return ToolResult(status="error", output="", error=f"目录不存在：{path}")
         lines = [str(root)]
@@ -34,7 +37,8 @@ def handler(path: str = ".", depth: int = 2) -> ToolResult:
 
 
 def _tree(directory: Path, current_depth: int, max_depth: int, prefix: str, lines: list) -> None:
-    if current_depth >= max_depth:
+    # depth=0 语义：显示顶层条目但不递归；max(max_depth, 1) 使 depth=0 至少展示一层
+    if current_depth >= max(max_depth, 1):
         return
     try:
         entries = sorted(directory.iterdir(), key=lambda e: (not e.is_dir(), e.name.lower()))

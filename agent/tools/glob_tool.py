@@ -20,7 +20,10 @@ SCHEMA = {
 
 def handler(pattern: str, path: str = ".") -> ToolResult:
     try:
+        cwd = Path.cwd().resolve()
         base = Path(path).resolve()
+        if not base.is_relative_to(cwd):
+            return ToolResult(status="error", output="", error="拒绝访问项目目录外的路径")
         matches = sorted(base.rglob(pattern))
         if not matches:
             return ToolResult(status="ok", output=f"无匹配文件：{pattern}")

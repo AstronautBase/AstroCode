@@ -34,7 +34,7 @@ def run() -> None:
     _start_prompt_session(state, loop, router, renderer)
 
 
-def _build_registry(state):
+def _build_registry(state: AgentState) -> "ToolRegistry":
     from agent.tools.registry import ToolRegistry
     from agent.tools import read_file, write_file, edit_file, bash, glob_tool, grep_tool, list_dir, todo_write
 
@@ -50,7 +50,7 @@ def _build_registry(state):
     return registry
 
 
-def _make_confirm_callback() -> Callable[[str], str]:
+def _make_confirm_callback() -> "Callable[[str], str]":
     """返回在终端读取用户确认的回调（y/a/n）。"""
     def callback(prompt: str) -> str:
         try:
@@ -60,7 +60,7 @@ def _make_confirm_callback() -> Callable[[str], str]:
     return callback
 
 
-def _start_prompt_session(state, loop, router, renderer) -> None:
+def _start_prompt_session(state: AgentState, loop: AgentLoop, router: "CommandRouter", renderer: "Renderer") -> None:
     from rich.console import Console
     console = Console()
     console.print(f"[bold]AstroCode[/bold] [dim]模式: {state.mode.value} | /exit 退出 | /mode [ask|plan|auto] 切换模式[/dim]")
@@ -94,10 +94,10 @@ def _start_prompt_session(state, loop, router, renderer) -> None:
 
 def _handle_plan_mode(
     user_input: str,
-    loop,
-    renderer,
-    state,
-    console,
+    loop: AgentLoop,
+    renderer: "Renderer",
+    state: AgentState,
+    console: "Console",
 ) -> None:
     """Plan 模式：生成计划 → 用户审批 → 逐步执行。"""
     import json
@@ -134,21 +134,21 @@ def _handle_plan_mode(
 
         if choice == "e":
             # 写入临时文件，打开编辑器
+            from pathlib import Path as _Path
             with tempfile.NamedTemporaryFile(
                 mode="w", suffix=".json", delete=False, encoding="utf-8"
             ) as f:
                 json.dump(plan.to_dict(), f, ensure_ascii=False, indent=2)
-                tmp_path = f.name
+                tmp_file = _Path(f.name)
 
             editor = os.environ.get("EDITOR", "vi")
             try:
-                subprocess.call([editor, tmp_path])
+                subprocess.call([editor, str(tmp_file)])
             except FileNotFoundError:
-                subprocess.call(["notepad", tmp_path])  # Windows 回退
+                subprocess.call(["notepad", str(tmp_file)])  # Windows 回退
 
             try:
-                with open(tmp_path, encoding="utf-8") as f:
-                    data = json.load(f)
+                data = json.loads(tmp_file.read_text(encoding="utf-8"))
                 from agent.plan.planner import Plan
                 plan = Plan.from_dict(data)
                 renderer.render_plan(plan)
@@ -156,7 +156,7 @@ def _handle_plan_mode(
                 renderer.print_error(f"JSON 格式错误：{e}，请重新编辑")
                 continue
             finally:
-                os.unlink(tmp_path)
+                tmp_file.unlink(missing_ok=True)
             continue  # 重新显示审批提示
 
         if choice == "y":
@@ -177,15 +177,26 @@ def _handle_plan_mode(
             tracker.start_step(step["id"])
             console.print(f"\n[bold cyan]▶ 执行步骤 {step['id']}[/bold cyan]: {step['desc']}")
 
+            msg_count_before = len(loop.messages)
             result = loop.run(f"[步骤 {step['id']}] {step['desc']}")
             console.print()  # 流式输出换行
 
-            if "最大步骤数" in result:
+            # 检查是否达到最大步骤数
+            reached_max = "最大步骤数" in result
+            # 检查本步骤中是否有工具返回错误
+            new_msgs = loop.messages[msg_count_before:]
+            tool_failed = any(
+                m.get("role") == "tool" and "[错误]" in m.get("content", "")
+                for m in new_msgs
+            )
+
+            if reached_max or tool_failed:
                 tracker.fail_step(step["id"])
+                fail_reason = result if reached_max else "步骤中有工具调用失败"
                 loop.messages.append({
                     "role": "user",
                     "content": (
-                        f"步骤 {step['id']} 执行超过最大步骤数（可能失败）。"
+                        f"步骤 {step['id']} 失败：{fail_reason}。"
                         f"请决定是否继续后续步骤。"
                     ),
                 })

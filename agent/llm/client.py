@@ -72,35 +72,39 @@ class LLMClient:
 
         tool_calls_buf: dict[int, dict] = {}
 
-        for chunk in stream_iter:
-            if not chunk.choices:
-                continue
-            delta = chunk.choices[0].delta
-            if not delta:
-                continue
+        try:
+            for chunk in stream_iter:
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                if not delta:
+                    continue
 
-            # 文本 token
-            if delta.content:
-                yield delta.content
+                # 文本 token
+                if delta.content:
+                    yield delta.content
 
-            # 工具调用 delta 累积
-            if delta.tool_calls:
-                for tc in delta.tool_calls:
-                    idx = tc.index
-                    if idx not in tool_calls_buf:
-                        tool_calls_buf[idx] = {
-                            "id": "",
-                            "type": "function",
-                            "function": {"name": "", "arguments": ""},
-                        }
-                    buf = tool_calls_buf[idx]
-                    if tc.id:
-                        buf["id"] = tc.id
-                    if tc.function:
-                        if tc.function.name:
-                            buf["function"]["name"] += tc.function.name
-                        if tc.function.arguments:
-                            buf["function"]["arguments"] += tc.function.arguments
+                # 工具调用 delta 累积
+                if delta.tool_calls:
+                    for tc in delta.tool_calls:
+                        idx = tc.index
+                        if idx not in tool_calls_buf:
+                            tool_calls_buf[idx] = {
+                                "id": "",
+                                "type": "function",
+                                "function": {"name": "", "arguments": ""},
+                            }
+                        buf = tool_calls_buf[idx]
+                        if tc.id:
+                            buf["id"] = tc.id
+                        if tc.function:
+                            if tc.function.name:
+                                buf["function"]["name"] += tc.function.name
+                            if tc.function.arguments:
+                                buf["function"]["arguments"] += tc.function.arguments
+        except Exception as e:
+            log.error("LLM 流式迭代中断: %s", e)
+            raise RuntimeError(f"LLM 流式迭代失败: {e}") from e
 
         # 流结束后，逐个 yield 完整的 tool_call dict
         for idx in sorted(tool_calls_buf):

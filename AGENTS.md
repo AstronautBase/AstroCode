@@ -78,6 +78,10 @@ AstroCode/
 | `plan` | 先 LLM 生成 JSON 计划 → 用户 Y/N/E 审批 → 执行 |
 | `ask` | 每个写操作/bash 执行前逐一询问 |
 
+> ⚠️ **注意**：plan 模式执行阶段 `state.mode` 仍为 `PLAN`，不会自动变为 `AUTO`。
+> 在 ToolExecutor 或其他权限门中新增检查时，危险操作的条件必须同时覆盖 `AUTO` 和 `PLAN`，
+> 否则已审批的计划步骤将绕过权限检查。
+
 切换：`/mode [ask|plan|auto]` 或 **Shift+Tab**
 
 ### 三层记忆

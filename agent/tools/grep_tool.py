@@ -3,7 +3,10 @@
 from __future__ import annotations
 import re
 from pathlib import Path
+from agent.core.logger import get_logger
 from agent.tools.executor import ToolResult
+
+log = get_logger(__name__)
 
 SCHEMA = {
     "name": "grep",
@@ -29,7 +32,11 @@ def handler(pattern: str, path: str, flags: str = "") -> ToolResult:
             re_flags |= re.MULTILINE
         compiled = re.compile(pattern, re_flags)
 
+        cwd = Path.cwd().resolve()
         p = Path(path).resolve()
+        if not p.is_relative_to(cwd):
+            return ToolResult(status="error", output="", error="拒绝访问项目目录外的路径")
+
         results = []
 
         if p.is_file():
@@ -45,8 +52,9 @@ def handler(pattern: str, path: str, flags: str = "") -> ToolResult:
                 for lineno, line in enumerate(text.splitlines(), 1):
                     if compiled.search(line):
                         results.append(f"{fp}:{lineno}:{line}")
-            except Exception:
-                continue  # 跳过无法读取的文件
+            except Exception as e:
+                log.warning("读取文件 %s 失败：%s", fp, e)
+                results.append(f"{fp}:0:[读取失败: {e}]")
 
         if not results:
             return ToolResult(status="ok", output=f"无匹配结果：{pattern}")

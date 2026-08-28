@@ -21,7 +21,10 @@ SCHEMA = {
 
 def handler(path: str, old_string: str, new_string: str) -> ToolResult:
     try:
+        cwd = Path.cwd().resolve()
         p = Path(path).resolve()
+        if not p.is_relative_to(cwd):
+            return ToolResult(status="error", output="", error="拒绝访问项目目录外的路径")
         if not p.exists():
             return ToolResult(status="error", output="", error=f"文件不存在：{path}")
         content = p.read_text(encoding="utf-8")
