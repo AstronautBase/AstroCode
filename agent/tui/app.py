@@ -87,16 +87,33 @@ def _start_prompt_session(
     session: "Session",
 ) -> None:
     from rich.console import Console
+    from prompt_toolkit import PromptSession
+    from prompt_toolkit.key_binding import KeyBindings
+
     console = Console()
     console.print(f"[bold]AstroCode[/bold] [dim]模式: {state.mode.value} | /exit 退出 | /mode [ask|plan|auto] 切换模式[/dim]")
     console.print("[dim]" + "─" * 50 + "[/dim]")
+
+    kb = KeyBindings()
+
+    @kb.add("s-tab")
+    def _handle_shift_tab(event: object) -> None:
+        new_mode = state.cycle_mode()
+        print(f"\n已切换至 {new_mode.value} 模式")
+
+    pt_session: PromptSession = PromptSession(
+        key_bindings=kb,
+        bottom_toolbar=lambda: f"[{state.mode.value}] {state.session_name or '新会话'}",
+    )
 
     _named = False  # 是否已自动命名
 
     while True:
         try:
-            user_input = input("\n> ").strip()
-        except (KeyboardInterrupt, EOFError):
+            user_input = pt_session.prompt("\n> ").strip()
+        except KeyboardInterrupt:
+            continue
+        except EOFError:
             console.print("\n[dim]退出[/dim]")
             break
 
