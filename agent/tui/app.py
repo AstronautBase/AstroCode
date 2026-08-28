@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -21,8 +23,6 @@ def run() -> None:
     log.info("AstroCode 启动 model=%s mode=%s max_steps=%d",
              config.model, config.default_mode, config.max_steps)
     state = AgentState(mode=Mode[config.default_mode.upper()])
-    import uuid
-    from datetime import datetime
     state.session_id = f"sess_{datetime.now().strftime('%Y%m%d')}_{uuid.uuid4().hex[:6]}"
     renderer = Renderer()
     loop = AgentLoop(
