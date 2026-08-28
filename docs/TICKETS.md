@@ -327,10 +327,10 @@
 **目标**：用 `prompt_toolkit` 替换 `input()`，实现底部固定输入框和状态栏。
 
 **AC**：
-- [ ] `PromptSession` 提供底部输入框，支持历史记录（上下箭头）
-- [ ] `bottom_toolbar` 显示 `[{mode}] {session_name}`，模式切换后即时刷新
-- [ ] 流式输出通过 `print()` 写到 prompt 上方（`prompt_toolkit` 的 `print_formatted_text`）
-- [ ] Ctrl+C 中断当前 agent 轮次（不退出程序）
+- [x] `PromptSession` 提供底部输入框，支持历史记录（上下箭头）
+- [x] `bottom_toolbar` 显示 `[{mode}] {session_name}`，模式切换后即时刷新
+- [x] 流式输出通过 `print()` 写到 prompt 上方（`prompt_toolkit` 的 `print_formatted_text`）
+- [x] Ctrl+C 中断当前 agent 轮次（不退出程序）
 
 ---
 
@@ -339,9 +339,9 @@
 **目标**：键盘快捷键在三种模式间循环切换。
 
 **AC**：
-- [ ] `KeyBindings` 绑定 `shift+tab` 触发 `state.cycle_mode()`
-- [ ] 切换后状态栏立即更新
-- [ ] 切换时打印一行提示："已切换至 {mode} 模式"
+- [x] `KeyBindings` 绑定 `shift+tab` 触发 `state.cycle_mode()`
+- [x] 切换后状态栏立即更新
+- [x] 切换时打印一行提示："已切换至 {mode} 模式"
 
 ---
 
@@ -350,10 +350,10 @@
 **目标**：工具调用以折叠面板展示，显示工具名和关键参数，可展开查看完整输出。
 
 **AC**：
-- [ ] 工具调用开始时渲染折叠头：`▶ {tool_name}({key_param_preview})`
-- [ ] 工具完成后在头部追加状态：`✓` 或 `✗`
-- [ ] 渲染逻辑用 `rich.Panel` 或自定义格式，长输出截断（显示前 20 行 + "...展开查看全部"提示）
-- [ ] （可选）交互式展开：Enter 键展开/折叠（若实现复杂度高可跳过）
+- [x] 工具调用开始时渲染折叠头：`▶ {tool_name}({key_param_preview})`
+- [x] 工具完成后在头部追加状态：`✓` 或 `✗`
+- [x] 渲染逻辑用 `rich.Panel` 或自定义格式，长输出截断（显示前 20 行 + "...展开查看全部"提示）
+- [x] （可选）交互式展开：Enter 键展开/折叠（若实现复杂度高可跳过）
 
 ---
 
