@@ -37,6 +37,18 @@ class AgentLoop:
         self.on_tool_start = on_tool_start or (lambda n, a: None)
         self.on_tool_end = on_tool_end or (lambda n, r: None)
 
+    def _run_once(self, messages: list[dict], tools: list[dict] | None) -> tuple[str, list[dict]]:
+        """运行一轮 LLM 流式调用，返回 (text, tool_calls)，并触发 on_token 回调。"""
+        text_parts: list[str] = []
+        tool_calls: list[dict] = []
+        for item in self.llm.stream(messages, tools):
+            if isinstance(item, str):
+                text_parts.append(item)
+                self.on_token(item)
+            else:
+                tool_calls.append(item)
+        return "".join(text_parts), tool_calls
+
     def run(self, user_input: str) -> str:
         """执行一轮用户请求，返回最终助手回复文本。"""
         import json
@@ -50,15 +62,16 @@ class AgentLoop:
         while self.state.step_count < self.config.max_steps:
             step = self.state.step_count + 1
             log.debug("step=%d 消息数=%d 调用 LLM", step, len(self.messages))
-            response = self.llm.chat(self.messages, tools)
-            self.messages.append(response)
+            text, tool_calls = self._run_once(self.messages, tools)
+            assistant_msg: dict = {"role": "assistant", "content": text}
+            if tool_calls:
+                assistant_msg["tool_calls"] = tool_calls
+            self.messages.append(assistant_msg)
             self.state.increment_step()
 
-            tool_calls = response.get("tool_calls")
             if not tool_calls:
-                content = response.get("content", "")
-                log.info("step=%d 无工具调用，循环终止。回复长度=%d", step, len(content))
-                return content
+                log.info("step=%d 无工具调用，循环终止。回复长度=%d", step, len(text))
+                return text
 
             log.debug("step=%d 工具调用数=%d", step, len(tool_calls))
             for tc in tool_calls:

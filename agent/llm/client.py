@@ -54,5 +54,55 @@ class LLMClient:
         return result
 
     def stream(self, messages: list[dict], tools: list[dict] | None = None) -> Generator[str | dict, None, None]:
-        """流式调用，yield 文本 token 或完整 tool_call dict。"""
-        raise NotImplementedError  # T-15 实现
+        """流式调用：yield str（文本 token）或 dict（完整 tool_call）。"""
+        import openai
+
+        kwargs: dict = {"model": self._model, "messages": messages, "stream": True}
+        if tools:
+            kwargs["tools"] = tools
+            kwargs["tool_choice"] = "auto"
+
+        log.debug("→ LLM 流式请求 model=%s messages=%d tools=%d",
+                  self._model, len(messages), len(tools) if tools else 0)
+        try:
+            stream_iter = self._client.chat.completions.create(**kwargs)
+        except Exception as e:
+            log.error("LLM API 流式调用失败: %s", e)
+            raise RuntimeError(f"LLM API 流式调用失败: {e}") from e
+
+        tool_calls_buf: dict[int, dict] = {}
+
+        for chunk in stream_iter:
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            if not delta:
+                continue
+
+            # 文本 token
+            if delta.content:
+                yield delta.content
+
+            # 工具调用 delta 累积
+            if delta.tool_calls:
+                for tc in delta.tool_calls:
+                    idx = tc.index
+                    if idx not in tool_calls_buf:
+                        tool_calls_buf[idx] = {
+                            "id": "",
+                            "type": "function",
+                            "function": {"name": "", "arguments": ""},
+                        }
+                    buf = tool_calls_buf[idx]
+                    if tc.id:
+                        buf["id"] = tc.id
+                    if tc.function:
+                        if tc.function.name:
+                            buf["function"]["name"] += tc.function.name
+                        if tc.function.arguments:
+                            buf["function"]["arguments"] += tc.function.arguments
+
+        # 流结束后，逐个 yield 完整的 tool_call dict
+        for idx in sorted(tool_calls_buf):
+            log.debug("← 工具调用 %s", tool_calls_buf[idx]["function"]["name"])
+            yield tool_calls_buf[idx]

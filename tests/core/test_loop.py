@@ -28,8 +28,17 @@ def _make_loop(responses: list[dict]) -> AgentLoop:
 
     loop = AgentLoop(config=config, state=state, registry=registry)
 
-    response_iter = iter(responses)
-    loop.llm.chat = lambda messages, tools=None: next(response_iter)
+    def _make_stream(responses):
+        response_iter = iter(responses)
+        def mock_stream(messages, tools=None):
+            resp = next(response_iter)
+            if resp.get("content"):
+                yield resp["content"]
+            for tc in resp.get("tool_calls", []):
+                yield tc
+        return mock_stream
+
+    loop.llm.stream = _make_stream(responses)
     return loop
 
 

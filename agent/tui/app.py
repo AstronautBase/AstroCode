@@ -68,8 +68,8 @@ def _start_prompt_session(state, loop, router, renderer) -> None:
             continue
 
         try:
-            response = loop.run(user_input)
-            console.print(f"\n[bold green]◆[/bold green] {response}\n")
+            loop.run(user_input)
+            console.print()  # 流式输出后换行
         except KeyboardInterrupt:
             console.print("\n[dim]已中断[/dim]")
         except Exception as e:
