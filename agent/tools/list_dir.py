@@ -1,5 +1,7 @@
 """工具：列出目录树状结构。"""
 
+from __future__ import annotations
+from pathlib import Path
 from agent.tools.executor import ToolResult
 
 SCHEMA = {
@@ -19,4 +21,31 @@ IGNORED = {".git", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cache"
 
 
 def handler(path: str = ".", depth: int = 2) -> ToolResult:
-    raise NotImplementedError  # T-08 实现
+    try:
+        depth = min(max(depth, 0), 5)
+        root = Path(path).resolve()
+        if not root.exists():
+            return ToolResult(status="error", output="", error=f"目录不存在：{path}")
+        lines = [str(root)]
+        _tree(root, 0, depth, "", lines)
+        return ToolResult(status="ok", output="\n".join(lines))
+    except Exception as e:
+        return ToolResult(status="error", output="", error=str(e))
+
+
+def _tree(directory: Path, current_depth: int, max_depth: int, prefix: str, lines: list) -> None:
+    if current_depth >= max_depth:
+        return
+    try:
+        entries = sorted(directory.iterdir(), key=lambda e: (not e.is_dir(), e.name.lower()))
+    except PermissionError:
+        return
+    entries = [e for e in entries if e.name not in IGNORED]
+    for i, entry in enumerate(entries):
+        is_last = i == len(entries) - 1
+        connector = "└── " if is_last else "├── "
+        name = entry.name + "/" if entry.is_dir() else entry.name
+        lines.append(f"{prefix}{connector}{name}")
+        if entry.is_dir():
+            child_prefix = prefix + ("    " if is_last else "│   ")
+            _tree(entry, current_depth + 1, max_depth, child_prefix, lines)

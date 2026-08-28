@@ -28,6 +28,8 @@ class AgentState:
     trusted_commands: list[str] = field(default_factory=list)
     # 当前执行中的计划（plan 模式使用）
     current_plan: Optional[dict] = None
+    # todo 列表，每项格式：{"id": int, "text": str, "done": bool}
+    todo_items: list[dict] = field(default_factory=list)
 
     def set_mode(self, mode: Mode) -> None:
         self.mode = mode

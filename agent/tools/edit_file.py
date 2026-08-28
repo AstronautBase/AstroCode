@@ -1,5 +1,7 @@
 """工具：精确字符串替换编辑文件（比 write_file 更安全）。"""
 
+from __future__ import annotations
+from pathlib import Path
 from agent.tools.executor import ToolResult
 
 SCHEMA = {
@@ -18,4 +20,18 @@ SCHEMA = {
 
 
 def handler(path: str, old_string: str, new_string: str) -> ToolResult:
-    raise NotImplementedError  # T-08 实现
+    try:
+        p = Path(path).resolve()
+        if not p.exists():
+            return ToolResult(status="error", output="", error=f"文件不存在：{path}")
+        content = p.read_text(encoding="utf-8")
+        count = content.count(old_string)
+        if count == 0:
+            return ToolResult(status="error", output="", error=f"old_string 在文件中未找到")
+        if count > 1:
+            return ToolResult(status="error", output="", error=f"old_string 出现 {count} 次，请提供更多上下文以唯一确定替换位置")
+        new_content = content.replace(old_string, new_string, 1)
+        p.write_text(new_content, encoding="utf-8")
+        return ToolResult(status="ok", output=str(p))
+    except Exception as e:
+        return ToolResult(status="error", output="", error=str(e))

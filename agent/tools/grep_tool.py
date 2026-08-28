@@ -1,5 +1,8 @@
 """工具：在文件内容中做正则搜索。"""
 
+from __future__ import annotations
+import re
+from pathlib import Path
 from agent.tools.executor import ToolResult
 
 SCHEMA = {
@@ -17,5 +20,38 @@ SCHEMA = {
 }
 
 
-def handler(pattern: str, path: str, flags: str = "r") -> ToolResult:
-    raise NotImplementedError  # T-08 实现
+def handler(pattern: str, path: str, flags: str = "") -> ToolResult:
+    try:
+        re_flags = 0
+        if "i" in flags:
+            re_flags |= re.IGNORECASE
+        if "m" in flags:
+            re_flags |= re.MULTILINE
+        compiled = re.compile(pattern, re_flags)
+
+        p = Path(path).resolve()
+        results = []
+
+        if p.is_file():
+            files = [p]
+        elif p.is_dir():
+            files = sorted(f for f in p.rglob("*") if f.is_file())
+        else:
+            return ToolResult(status="error", output="", error=f"路径不存在：{path}")
+
+        for fp in files:
+            try:
+                text = fp.read_text(encoding="utf-8", errors="replace")
+                for lineno, line in enumerate(text.splitlines(), 1):
+                    if compiled.search(line):
+                        results.append(f"{fp}:{lineno}:{line}")
+            except Exception:
+                continue  # 跳过无法读取的文件
+
+        if not results:
+            return ToolResult(status="ok", output=f"无匹配结果：{pattern}")
+        return ToolResult(status="ok", output="\n".join(results))
+    except re.error as e:
+        return ToolResult(status="error", output="", error=f"正则表达式错误：{e}")
+    except Exception as e:
+        return ToolResult(status="error", output="", error=str(e))

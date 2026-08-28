@@ -1,5 +1,7 @@
 """工具：文件名 glob 模式匹配。"""
 
+from __future__ import annotations
+from pathlib import Path
 from agent.tools.executor import ToolResult
 
 SCHEMA = {
@@ -17,4 +19,12 @@ SCHEMA = {
 
 
 def handler(pattern: str, path: str = ".") -> ToolResult:
-    raise NotImplementedError  # T-08 实现
+    try:
+        base = Path(path).resolve()
+        matches = sorted(base.rglob(pattern))
+        if not matches:
+            return ToolResult(status="ok", output=f"无匹配文件：{pattern}")
+        lines = [str(m.relative_to(base)) for m in matches]
+        return ToolResult(status="ok", output="\n".join(lines))
+    except Exception as e:
+        return ToolResult(status="error", output="", error=str(e))
