@@ -1,0 +1,463 @@
+# AstroCode 开发 Tickets
+
+基于 PRD v1.0，按里程碑分组。每个 ticket 包含：目标、验收标准（AC）、实现要点。
+
+---
+
+## M1：项目骨架
+
+> 目标：能跑起来，LLM 能回复，工具能执行，用户能看到输出。
+
+---
+
+### T-01 项目初始化与配置加载
+
+**目标**：搭建目录结构，从 `.env` 读取配置，提供统一 Config 对象。
+
+**AC**：
+- [ ] 目录结构符合 SPEC 模块划分（`agent/core/`, `agent/llm/`, `agent/tools/`, `agent/memory/`, `agent/plan/`, `agent/tui/`）
+- [ ] `Config.from_env()` 读取 `OPENAI_API_KEY`、`OPENAI_BASE_URL`、`MODEL_NAME`、`DEFAULT_MODE`、`MAX_STEPS`、`CONTEXT_BUDGET_RATIO`、`CONTEXT_WINDOW`
+- [ ] 缺少必填项时启动报错并给出友好提示
+- [ ] `.env.example` 和 `.gitignore`（排除 `.env`）已就位
+- [ ] `requirements.txt` 包含依赖（openai, rich, prompt_toolkit, python-dotenv）
+
+**实现要点**：用 Pydantic 或 dataclass 定义 Config，`from_env()` 使用 `python-dotenv` 加载。
+
+---
+
+### T-02 OpenAI 兼容 LLM 客户端（非流式）
+
+**目标**：封装对 OpenAI 兼容 API 的调用，支持 tool calling，先做非流式。
+
+**AC**：
+- [ ] `LLMClient(config)` 接受 Config
+- [ ] `chat(messages, tools=None) -> ChatResponse` 返回助手消息（含 tool_calls 或纯文本）
+- [ ] tool_calls 解析为结构化对象（tool_name + arguments dict）
+- [ ] API 错误（超时、限速、4xx/5xx）抛出自定义异常，调用方可捕获
+
+**实现要点**：用官方 `openai` Python SDK，设置 `base_url` 和 `api_key`，`tool_choice="auto"`。
+
+---
+
+### T-03 ToolResult 与工具注册表
+
+**目标**：定义工具的统一数据结构和注册机制。
+
+**AC**：
+- [ ] `ToolResult` dataclass 含 `status: str`（ok/error）、`output: str`、`error: str | None`
+- [ ] `ToolRegistry` 支持 `register(name, handler, schema)` 和 `get(name) -> handler`
+- [ ] 工具 schema 为 OpenAI function calling 格式的 JSON dict
+- [ ] `registry.to_openai_tools()` 返回可直接传给 API 的 tools 列表
+
+---
+
+### T-04 实现 read_file 和 write_file 工具
+
+**目标**：实现最基础的文件读写，验证工具注册→执行流程。
+
+**AC**：
+- [ ] `read_file(path, start_line?, end_line?)` 返回文件内容（含行号前缀）；文件不存在返回错误 ToolResult
+- [ ] `write_file(path, content)` 覆写文件；父目录不存在时自动创建；返回写入路径
+- [ ] 两个工具已注册到 ToolRegistry
+- [ ] 路径处理：相对路径相对于工作目录（`os.getcwd()`）
+
+---
+
+### T-05 实现 bash 工具
+
+**目标**：执行 shell 命令，返回 stdout + stderr + exit_code。
+
+**AC**：
+- [ ] `bash(command, timeout?)` 使用 `subprocess.run` 执行
+- [ ] 返回 `stdout\nstderr\n[exit_code: N]` 格式字符串
+- [ ] 超时（默认 30s）时终止进程并返回超时错误
+- [ ] exit_code != 0 时 ToolResult.status 为 "error"（但不中断循环）
+
+---
+
+### T-06 Agent 主循环（最小可运行版）
+
+**目标**：串联 LLM 调用 → 工具执行 → 追加消息，形成最小可运行循环。
+
+**AC**：
+- [ ] `AgentLoop(config, registry)` 接受用户输入，执行循环直到无 tool_call 或超步数
+- [ ] 每轮：调用 LLM → 有 tool_call 则执行工具 → 结果追加 messages → 继续
+- [ ] 超过 `MAX_STEPS` 时停止并返回提示
+- [ ] 简单 print 输出（此阶段 TUI 未就绪），能看到模型回复和工具调用结果
+
+**实现要点**：`state.messages` 列表贯穿整个循环，工具结果以 `role: "tool"` 追加。
+
+---
+
+### T-07 简单命令行入口
+
+**目标**：`python main.py` 可启动，输入问题，看到 agent 回答。
+
+**AC**：
+- [ ] 启动时加载 Config，初始化 ToolRegistry 和 AgentLoop
+- [ ] `input()` 循环读取用户输入，`exit` / `quit` 退出
+- [ ] M1 阶段无需完整 TUI，能看到 agent 工具调用和回复即可
+
+---
+
+## M2：核心功能
+
+> 目标：8 个工具全部就绪，三模式系统运行，计划流程完整，流式输出生效。
+
+---
+
+### T-08 实现剩余 5 个工具
+
+**目标**：完成 `edit_file`、`glob`、`grep`、`list_dir`、`todo_write`。
+
+**AC（edit_file）**：
+- [ ] `edit_file(path, old_string, new_string)` 精确替换第一个匹配
+- [ ] `old_string` 在文件中不存在时返回错误
+- [ ] `old_string` 出现多次时返回"不唯一"错误（要求调用方提供更多上下文）
+
+**AC（glob）**：
+- [ ] `glob(pattern, path?)` 使用 `pathlib.Path.rglob` 或 `glob` 模块
+- [ ] 无匹配返回空列表 + 提示，不报错
+
+**AC（grep）**：
+- [ ] `grep(pattern, path, flags?)` 支持正则，返回 `文件名:行号:内容` 格式
+- [ ] 支持递归搜索目录
+
+**AC（list_dir）**：
+- [ ] `list_dir(path, depth?)` 返回树状结构，过滤 `.git`、`__pycache__`、`node_modules`
+- [ ] depth 默认 2，最大 5
+
+**AC（todo_write）**：
+- [ ] `todo_write(action, items)` action 支持 `add/complete/remove/list`
+- [ ] todo 列表存于 session 状态（非文件），循环内可访问
+
+---
+
+### T-09 模式系统与全局状态
+
+**目标**：定义三模式枚举，Agent 状态持有当前模式，支持运行时切换。
+
+**AC**：
+- [ ] `Mode` 枚举：`ASK / PLAN / AUTO`
+- [ ] `AgentState` 含 `mode: Mode`、`step_count: int`、`session_id: str` 等字段
+- [ ] `state.set_mode(mode)` 切换模式
+- [ ] 模式变更时打印确认信息
+
+---
+
+### T-10 工具执行器（含权限门）
+
+**目标**：在工具执行前插入权限检查，根据当前模式决定是否需要确认。
+
+**AC**：
+- [ ] `ToolExecutor(state, registry)` 封装执行逻辑
+- [ ] **ask 模式**：`write_file`/`edit_file`/`bash` 执行前显示操作摘要，等待 `y/n`
+- [ ] **auto 模式**：仅危险 bash 命令（含 `rm`/`sudo`/`git push`/管道执行等模式）触发分级确认
+- [ ] 用户拒绝时返回 `ToolResult(status="error", error="用户拒绝执行此操作")`
+- [ ] **plan 模式**：计划执行阶段权限同 auto 模式
+
+---
+
+### T-11 分级 bash 确认
+
+**目标**：危险命令首次执行询问，支持"信任此类"选项，本会话内记住选择。
+
+**AC**：
+- [ ] 危险命令模式列表可配置（内置 `rm`、`sudo`、`git push`、`| bash` 等）
+- [ ] 提示：`[y] 此次执行 / [a] 信任此类命令（本会话）/ [n] 拒绝`
+- [ ] 选 `[a]` 后，命令模式加入 session 的 `trusted_commands` 列表
+- [ ] 已信任的命令模式不再弹出确认
+
+---
+
+### T-12 Plan 模式——计划生成
+
+**目标**：plan 模式下 agent 首先只生成计划 JSON，不执行任何工具。
+
+**AC**：
+- [ ] `Planner.generate(user_request, messages) -> Plan` 调用一次 LLM，要求模型返回 JSON 格式计划
+- [ ] Plan schema：`{"goal": str, "steps": [{"id": int, "desc": str, "status": "pending"}]}`
+- [ ] LLM 返回非合法 JSON 时重试一次，仍失败则返回错误
+- [ ] 生成计划时禁止工具调用（tools 参数设为空）
+
+---
+
+### T-13 Plan 模式——审批与编辑流程
+
+**目标**：向用户展示计划，处理 `y/n/e` 三种响应。
+
+**AC**：
+- [ ] 计划以编号列表形式渲染（rich Panel）
+- [ ] 提示 `[y] 执行 / [n] 取消 / [e] 编辑`
+- [ ] `[e]`：将计划 JSON 写入临时文件，调用 `$EDITOR`（回退 `vi`），关闭后读回解析
+- [ ] 编辑后 JSON 格式非法时提示重新编辑
+- [ ] `[n]`：取消，返回主输入循环
+
+---
+
+### T-14 Plan 模式——步骤追踪与执行
+
+**目标**：计划审批后逐步执行，实时更新步骤状态。
+
+**AC**：
+- [ ] `PlanTracker` 管理步骤状态机：`pending → running → done/failed`
+- [ ] 每步执行前将状态设为 `running`，执行后设为 `done` 或 `failed`
+- [ ] 步骤状态变化时重新渲染计划列表（`☐/⚙/✓/✗`）
+- [ ] 某步 `failed` 后：将错误注入 messages，让模型决定是否继续后续步骤
+
+---
+
+### T-15 LLM 流式输出
+
+**目标**：模型回复逐 token 渲染，用户感受到即时反馈。
+
+**AC**：
+- [ ] `LLMClient.stream(messages, tools=None)` 返回异步生成器，逐 chunk yield
+- [ ] 流式模式下 tool_calls 也能正确累积（OpenAI stream 的 delta 合并逻辑）
+- [ ] 主循环切换为使用 `stream()` 方法
+- [ ] 文本 chunk 逐个传给 TUI 渲染层
+
+---
+
+### T-16 斜杠命令路由
+
+**目标**：用户输入以 `/` 开头时走命令路由，不送给 LLM。
+
+**AC**：
+- [ ] `CommandRouter.dispatch(input, state)` 识别并执行斜杠命令
+- [ ] 支持：`/mode`、`/compact`、`/clear`、`/sessions`、`/resume`、`/exit`
+- [ ] 未知命令提示可用命令列表
+- [ ] `/mode` 无参数时显示当前模式和可选模式列表
+
+---
+
+## M3：记忆层
+
+> 目标：三层记忆完整，上下文压缩可运行，会话可持久化。
+
+---
+
+### T-17 L2 工作记忆（增量更新）
+
+**目标**：每次工具调用后自动更新工作记忆，无需额外 LLM 调用。
+
+**AC**：
+- [ ] `WorkingMemory` dataclass 含：`current_goal`、`completed_steps: list[str]`、`key_decisions: list[str]`、`failed_attempts: list[str]`、`todo_items: list[dict]`、`full_summary: str | None`
+- [ ] `update(tool_name, tool_args, tool_result)` 按规则增量更新（工具成功 → 加入 completed_steps；工具失败 → 加入 failed_attempts）
+- [ ] `to_system_prompt_section() -> str` 将工作记忆格式化为 system prompt 片段
+
+---
+
+### T-18 会话 JSON 持久化
+
+**目标**：每轮对话后将会话状态序列化到 `sessions/` 目录。
+
+**AC**：
+- [ ] `Session` 含：`id`、`name`、`created_at`、`updated_at`、`mode`、`messages`、`working_memory`、`plan`、`trusted_commands`、`todo_items`
+- [ ] `SessionStore.save(session)` 写入 `sessions/{id}.json`
+- [ ] `SessionStore.load(id_or_name) -> Session` 支持按 id 和名称加载
+- [ ] `SessionStore.list() -> list[SessionSummary]` 返回所有会话摘要（id、name、updated_at、step_count）
+- [ ] 写入失败（磁盘满等）不崩溃，打印警告
+
+---
+
+### T-19 会话自动命名
+
+**目标**：首次回复后异步生成会话名称，用户可修改。
+
+**AC**：
+- [ ] 首轮对话完成后，用一次轻量 LLM 调用（`max_tokens=20`）生成 ≤10 字名称
+- [ ] 名称生成失败时回退为 `{date}-session-{id[:6]}`
+- [ ] `/rename <name>` 命令更新当前会话名称并保存
+
+---
+
+### T-20 上下文压缩
+
+**目标**：token 超预算时自动压缩，手动 `/compact` 也可触发。
+
+**AC**：
+- [ ] `TokenEstimator.count(messages) -> int` 用 `len(json.dumps(messages)) / 3` 近似
+- [ ] `Compressor.should_compress(messages, config) -> bool` 检查是否超预算
+- [ ] `Compressor.compress(messages, working_memory) -> (new_messages, updated_wm)` 流程：
+  1. 保留最近 10 条消息
+  2. 用 LLM 将其余消息总结为 `full_summary`，更新 `working_memory.full_summary`
+  3. 将旧消息替换为单条 `{"role": "system", "content": "[压缩摘要]\n{full_summary}"}` 消息
+- [ ] 压缩后 messages token 数低于原来 50%
+- [ ] `/compact` 命令调用同样流程
+
+---
+
+### T-21 L3 项目记忆（project_memory.md）
+
+**目标**：启动时读取项目记忆文件，注入 system prompt；agent 可写入新记忆。
+
+**AC**：
+- [ ] 启动时检查当前目录下 `project_memory.md`，存在则读取全文
+- [ ] 内容作为 system prompt 的第一节注入（优先于其他上下文）
+- [ ] `project_memory.md` 不存在时静默跳过（不报错）
+- [ ] agent 可通过 `write_file("project_memory.md", ...)` 工具更新此文件（无需特殊处理）
+
+---
+
+### T-22 System Prompt 组装
+
+**目标**：将所有 system prompt 片段（L3、L2、模式说明、工具说明）组装为最终 system message。
+
+**AC**：
+- [ ] `SystemPromptBuilder.build(state, working_memory, project_memory) -> str` 按序拼接：
+  1. 角色定义（"你是一个编程助手..."）
+  2. L3 项目记忆（若有）
+  3. 当前模式说明与行为约束
+  4. L2 工作记忆摘要（若有 full_summary）
+- [ ] system message 在每轮 LLM 调用前重新构建（反映最新状态）
+- [ ] 总 system prompt 长度不超过 context_window 的 10%
+
+---
+
+## M4：体验打磨
+
+> 目标：TUI 完整，会话恢复可用，工具调用可折叠，错误处理健壮。
+
+---
+
+### T-23 prompt_toolkit TUI 框架接入
+
+**目标**：用 `prompt_toolkit` 替换 `input()`，实现底部固定输入框和状态栏。
+
+**AC**：
+- [ ] `PromptSession` 提供底部输入框，支持历史记录（上下箭头）
+- [ ] `bottom_toolbar` 显示 `[{mode}] {session_name}`，模式切换后即时刷新
+- [ ] 流式输出通过 `print()` 写到 prompt 上方（`prompt_toolkit` 的 `print_formatted_text`）
+- [ ] Ctrl+C 中断当前 agent 轮次（不退出程序）
+
+---
+
+### T-24 Shift+Tab 模式切换
+
+**目标**：键盘快捷键在三种模式间循环切换。
+
+**AC**：
+- [ ] `KeyBindings` 绑定 `shift+tab` 触发 `state.cycle_mode()`
+- [ ] 切换后状态栏立即更新
+- [ ] 切换时打印一行提示："已切换至 {mode} 模式"
+
+---
+
+### T-25 工具调用折叠面板
+
+**目标**：工具调用以折叠面板展示，显示工具名和关键参数，可展开查看完整输出。
+
+**AC**：
+- [ ] 工具调用开始时渲染折叠头：`▶ {tool_name}({key_param_preview})`
+- [ ] 工具完成后在头部追加状态：`✓` 或 `✗`
+- [ ] 渲染逻辑用 `rich.Panel` 或自定义格式，长输出截断（显示前 20 行 + "...展开查看全部"提示）
+- [ ] （可选）交互式展开：Enter 键展开/折叠（若实现复杂度高可跳过）
+
+---
+
+### T-26 会话恢复（/resume）
+
+**目标**：`/resume` 命令加载历史会话，agent 继续之前的上下文。
+
+**AC**：
+- [ ] `/resume <id或名称>` 加载指定会话的 messages、working_memory、mode、trusted_commands
+- [ ] 加载后打印会话摘要（名称、创建时间、步数、最后一条消息摘要）
+- [ ] `/sessions` 列出所有历史会话（富文本表格：id 前缀、名称、时间、步数）
+- [ ] 会话文件损坏时报错并允许用户选择其他会话
+
+---
+
+### T-27 错误处理完善
+
+**目标**：所有边缘情况有友好处理，不出现未捕获异常。
+
+**AC**：
+- [ ] LLM API 连接失败：打印错误原因，询问用户是否重试
+- [ ] LLM 返回非法 tool_call JSON：返回解析错误 tool_result 给模型，不崩溃
+- [ ] 工具路径越界（访问 `../../` 等）：返回"拒绝访问项目目录外的路径"错误
+- [ ] plan 模式计划 JSON 解析失败：提示用户，重新生成或手动输入
+- [ ] 所有 `except Exception` 处记录错误信息而非静默吞掉
+
+---
+
+### T-28 /compact 命令与压缩可视化
+
+**目标**：`/compact` 命令触发压缩，用户能看到压缩发生了什么。
+
+**AC**：
+- [ ] `/compact` 打印"正在压缩上下文..."，完成后打印"已压缩：{旧token数} → {新token数} tokens，摘要已更新"
+- [ ] 压缩后工作记忆的 `full_summary` 显示在输出区（可查阅）
+
+---
+
+## M5：提交准备
+
+---
+
+### T-29 README.txt 编写
+
+**目标**：符合提交要求的 README.txt（≤1000汉字）。
+
+**AC**：
+- [ ] 包含 Git 仓库地址
+- [ ] 如何运行（环境要求、安装依赖、配置 `.env`、启动命令）
+- [ ] 特色功能说明（三模式、三层记忆、计划审批流程、会话恢复）
+- [ ] 不含 API key 等凭据
+
+---
+
+### T-30 仓库清理与安全检查
+
+**目标**：确保仓库干净，无凭据泄露，提交历史完整。
+
+**AC**：
+- [ ] `.gitignore` 包含 `.env`、`sessions/`（可选）、`__pycache__/`、`*.pyc`
+- [ ] 全仓库搜索无硬编码 API key（grep 验证）
+- [ ] `requirements.txt` 或 `pyproject.toml` 依赖版本已锁定
+- [ ] 提交历史保留完整（不压缩、不 force push）
+
+---
+
+### T-31 演示视频录制
+
+**目标**：≤2分钟、≤200MB、mp4 格式演示视频。
+
+**场景脚本**：
+1. （0:00–0:30）plan 模式：输入任务 → 生成计划 → 用户审批 → 逐步执行 → 步骤状态变化
+2. （0:30–1:00）auto 模式：切换模式 → 自主执行 → 工具折叠面板可见
+3. （1:00–1:30）`/compact` + 记忆验证：触发压缩 → 压缩摘要显示 → 继续提问验证记忆
+4. （1:30–2:00）`/resume` 恢复会话 → 简要讲解设计亮点
+
+**AC**：
+- [ ] 视频时长 ≤ 2分钟
+- [ ] 文件大小 ≤ 200MB，mp4 格式
+- [ ] 不含 API key 等敏感信息（终端字体够大，key 不出现在屏幕上）
+
+---
+
+## 依赖关系
+
+```
+T-01 ← T-02 ← T-06 ← T-07（M1 串行主线）
+T-03 ← T-04, T-05 ← T-06
+T-06 ← T-08, T-09, T-10, T-11（M2 工具与模式）
+T-09, T-10 ← T-12 ← T-13 ← T-14（M2 计划流程串行）
+T-02 ← T-15（流式，替换 T-02 的非流式调用）
+T-17 ← T-18 ← T-19（M3 记忆串行）
+T-18 ← T-20（压缩依赖持久化）
+T-06, T-22 ← T-20（压缩需要 system prompt 组装）
+T-07 ← T-23 ← T-24（TUI 串行）
+T-18 ← T-26（恢复依赖持久化）
+```
+
+## 估算汇总
+
+| 里程碑 | Tickets | 预计工作量 |
+|--------|---------|-----------|
+| M1 骨架 | T-01~T-07 | 1-2天 |
+| M2 核心功能 | T-08~T-16 | 2-3天 |
+| M3 记忆层 | T-17~T-22 | 2天 |
+| M4 体验打磨 | T-23~T-28 | 1-2天 |
+| M5 提交准备 | T-29~T-31 | 1天 |
+| **合计** | **31 tickets** | **7-10天** |

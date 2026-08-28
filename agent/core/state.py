@@ -1,0 +1,44 @@
+"""全局 Agent 运行时状态：模式、步数计数器、当前计划、会话 ID 等。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Optional
+
+
+class Mode(Enum):
+    ASK = "ask"
+    PLAN = "plan"
+    AUTO = "auto"
+
+    def next(self) -> "Mode":
+        """Shift+Tab 循环切换时用。"""
+        order = [Mode.AUTO, Mode.PLAN, Mode.ASK]
+        idx = order.index(self)
+        return order[(idx + 1) % len(order)]
+
+
+@dataclass
+class AgentState:
+    mode: Mode = Mode.AUTO
+    step_count: int = 0
+    session_id: str = ""
+    session_name: str = ""
+    trusted_commands: list[str] = field(default_factory=list)
+    # 当前执行中的计划（plan 模式使用）
+    current_plan: Optional[dict] = None
+
+    def set_mode(self, mode: Mode) -> None:
+        self.mode = mode
+
+    def cycle_mode(self) -> Mode:
+        self.mode = self.mode.next()
+        return self.mode
+
+    def reset_steps(self) -> None:
+        self.step_count = 0
+
+    def increment_step(self) -> int:
+        self.step_count += 1
+        return self.step_count
