@@ -21,7 +21,10 @@ def handler(path: str, start_line: int | None = None, end_line: int | None = Non
     from pathlib import Path
 
     try:
+        cwd = Path.cwd().resolve()
         p = Path(path).resolve()
+        if not p.is_relative_to(cwd):
+            return ToolResult(status="error", output="", error=f"拒绝访问项目目录外的路径: {path}")
         if not p.exists():
             return ToolResult(status="error", output="", error=f"文件不存在: {path}")
         if not p.is_file():

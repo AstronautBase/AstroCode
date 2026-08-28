@@ -20,7 +20,10 @@ def handler(path: str, content: str) -> ToolResult:
     from pathlib import Path
 
     try:
+        cwd = Path.cwd().resolve()
         p = Path(path).resolve()
+        if not p.is_relative_to(cwd):
+            return ToolResult(status="error", output="", error=f"拒绝访问项目目录外的路径: {path}")
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
         return ToolResult(status="ok", output=f"已写入 {p}（{len(content)} 字节）")

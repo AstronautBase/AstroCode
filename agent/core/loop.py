@@ -24,6 +24,7 @@ class AgentLoop:
         on_token: Callable[[str], None] | None = None,
         on_tool_start: Callable[[str, dict], None] | None = None,
         on_tool_end: Callable[[str, str], None] | None = None,
+        confirm_callback: Callable[[str], str] | None = None,
     ):
         self.config = config
         self.state = state
@@ -36,6 +37,8 @@ class AgentLoop:
         self.on_token = on_token or (lambda t: None)
         self.on_tool_start = on_tool_start or (lambda n, a: None)
         self.on_tool_end = on_tool_end or (lambda n, r: None)
+        # 权限确认回调：None 时危险操作默认拒绝
+        self._confirm_callback = confirm_callback
 
     def _run_once(self, messages: list[dict], tools: list[dict] | None) -> tuple[str, list[dict]]:
         """运行一轮 LLM 流式调用，返回 (text, tool_calls)，并触发 on_token 回调。"""
@@ -83,7 +86,7 @@ class AgentLoop:
 
                 log.info("调用工具 %s，参数=%s", name, str(args)[:200])
                 self.on_tool_start(name, args)
-                result = self.executor.execute(name, args)
+                result = self.executor.execute(name, args, self._confirm_callback)
                 outcome = result.output if result.status == "ok" else result.error
                 log.info("工具 %s 结果 status=%s，输出长度=%d", name, result.status, len(outcome))
                 self.on_tool_end(name, outcome)

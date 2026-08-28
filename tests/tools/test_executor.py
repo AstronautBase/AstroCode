@@ -40,13 +40,14 @@ class TestToolExecutor:
         result = ex.execute("bad_tool", {})
         assert result.status == "error"
 
+    # ── ask 模式 ──────────────────────────────────────────
+
     def test_ask_mode_write_tool_denied(self):
         state = AgentState(mode=Mode.ASK)
         registry = ToolRegistry()
         registry.register("write_file", lambda path, content: ToolResult(status="ok", output=""), {"name": "write_file"})
         ex = ToolExecutor(state, registry)
-        # confirm_callback 返回 False → 拒绝
-        result = ex.execute("write_file", {"path": "x.txt", "content": "y"}, confirm_callback=lambda _: False)
+        result = ex.execute("write_file", {"path": "x.txt", "content": "y"}, confirm_callback=lambda _: "n")
         assert result.status == "error"
         assert "拒绝" in result.error
 
@@ -55,13 +56,95 @@ class TestToolExecutor:
         registry = ToolRegistry()
         registry.register("write_file", lambda path, content: ToolResult(status="ok", output="written"), {"name": "write_file"})
         ex = ToolExecutor(state, registry)
-        result = ex.execute("write_file", {"path": "x.txt", "content": "y"}, confirm_callback=lambda _: True)
+        result = ex.execute("write_file", {"path": "x.txt", "content": "y"}, confirm_callback=lambda _: "y")
         assert result.status == "ok"
+
+    def test_ask_mode_no_callback_defaults_deny(self):
+        """ask 模式下无回调，危险操作默认拒绝。"""
+        state = AgentState(mode=Mode.ASK)
+        registry = ToolRegistry()
+        registry.register("write_file", lambda path, content: ToolResult(status="ok", output=""), {"name": "write_file"})
+        ex = ToolExecutor(state, registry)
+        result = ex.execute("write_file", {"path": "x.txt", "content": "y"}, confirm_callback=None)
+        assert result.status == "error"
+        assert "回调" in result.error
+
+    def test_ask_mode_read_tool_no_confirm_needed(self):
+        """ask 模式下只读工具无需确认。"""
+        state = AgentState(mode=Mode.ASK)
+        registry = ToolRegistry()
+        registry.register("read_file", lambda path: ToolResult(status="ok", output="content"), {"name": "read_file"})
+        ex = ToolExecutor(state, registry)
+        result = ex.execute("read_file", {"path": "x.txt"}, confirm_callback=None)
+        assert result.status == "ok"
+
+    # ── auto 模式危险命令 ────────────────────────────────
 
     def test_auto_mode_dangerous_bash_denied(self):
         state = AgentState(mode=Mode.AUTO)
         registry = ToolRegistry()
         registry.register("bash", lambda command: ToolResult(status="ok", output=""), {"name": "bash"})
         ex = ToolExecutor(state, registry)
-        result = ex.execute("bash", {"command": "rm -rf /"}, confirm_callback=lambda _: False)
+        result = ex.execute("bash", {"command": "rm -rf /"}, confirm_callback=lambda _: "n")
         assert result.status == "error"
+
+    def test_auto_mode_dangerous_bash_no_callback_denies(self):
+        """auto 模式下危险命令无回调，默认拒绝。"""
+        state = AgentState(mode=Mode.AUTO)
+        registry = ToolRegistry()
+        registry.register("bash", lambda command: ToolResult(status="ok", output=""), {"name": "bash"})
+        ex = ToolExecutor(state, registry)
+        result = ex.execute("bash", {"command": "rm -rf /"}, confirm_callback=None)
+        assert result.status == "error"
+        assert "回调" in result.error
+
+    def test_auto_mode_dangerous_bash_approved_once(self):
+        """y 只批准此次，不写入信任列表。"""
+        state = AgentState(mode=Mode.AUTO)
+        registry = ToolRegistry()
+        called = []
+        registry.register("bash", lambda command: (called.append(1), ToolResult(status="ok", output="ok"))[1], {"name": "bash"})
+        ex = ToolExecutor(state, registry)
+        result = ex.execute("bash", {"command": "rm -rf /tmp/test"}, confirm_callback=lambda _: "y")
+        assert result.status == "ok"
+        assert "rm " not in state.trusted_commands  # 模式未进信任列表
+
+    def test_auto_mode_dangerous_bash_trust_all(self):
+        """a 将命中的危险模式写入信任列表，后续同模式免询问。"""
+        state = AgentState(mode=Mode.AUTO)
+        registry = ToolRegistry()
+        registry.register("bash", lambda command: ToolResult(status="ok", output="ok"), {"name": "bash"})
+        ex = ToolExecutor(state, registry)
+
+        # 第一次选 a（信任此类）
+        result1 = ex.execute("bash", {"command": "rm -rf /tmp/a"}, confirm_callback=lambda _: "a")
+        assert result1.status == "ok"
+        assert "rm " in state.trusted_commands
+
+        # 第二次同模式不再询问（回调不应被调用）
+        asked = []
+        def cb(p: str) -> str:
+            asked.append(p)
+            return "n"
+        result2 = ex.execute("bash", {"command": "rm -rf /tmp/b"}, confirm_callback=cb)
+        assert result2.status == "ok"
+        assert not asked  # 未调用回调
+
+
+class TestToolResultToMessage:
+    def test_ok_sends_output(self):
+        r = ToolResult(status="ok", output="hello")
+        msg = r.to_tool_message("call_1")
+        assert msg["content"] == "hello"
+
+    def test_error_includes_output_and_error(self):
+        """错误状态时模型应同时收到 error 描述和 output（含 stderr/exit_code）。"""
+        r = ToolResult(status="error", output="[stderr]\nerr msg\n[exit_code: 1]", error="")
+        msg = r.to_tool_message("call_2")
+        assert "exit_code" in msg["content"]
+
+    def test_error_with_both_error_and_output(self):
+        r = ToolResult(status="error", output="stdout here\n[exit_code: 2]", error="命令超时")
+        msg = r.to_tool_message("call_3")
+        assert "命令超时" in msg["content"]
+        assert "exit_code" in msg["content"]

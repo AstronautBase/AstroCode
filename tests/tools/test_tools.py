@@ -7,61 +7,75 @@ from agent.tools.bash import handler as bash
 
 
 class TestWriteFile:
-    def test_creates_new_file(self, tmp_path):
-        path = str(tmp_path / "hello.txt")
-        result = write_file(path, "hello world")
+    def test_creates_new_file(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        result = write_file("hello.txt", "hello world")
         assert result.status == "ok"
         assert (tmp_path / "hello.txt").read_text() == "hello world"
 
-    def test_creates_parent_dirs(self, tmp_path):
-        path = str(tmp_path / "a" / "b" / "c.txt")
-        result = write_file(path, "deep")
+    def test_creates_parent_dirs(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        result = write_file("a/b/c.txt", "deep")
         assert result.status == "ok"
         assert (tmp_path / "a" / "b" / "c.txt").exists()
 
-    def test_overwrites_existing_file(self, tmp_path):
-        p = tmp_path / "f.txt"
-        p.write_text("old")
-        result = write_file(str(p), "new")
+    def test_overwrites_existing_file(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "f.txt").write_text("old")
+        result = write_file("f.txt", "new")
         assert result.status == "ok"
-        assert p.read_text() == "new"
+        assert (tmp_path / "f.txt").read_text() == "new"
+
+    def test_rejects_path_outside_cwd(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        result = write_file("/tmp/evil.txt", "bad")
+        assert result.status == "error"
+        assert "项目目录" in result.error
 
 
 class TestReadFile:
-    def test_reads_full_content(self, tmp_path):
-        p = tmp_path / "f.txt"
-        p.write_text("line1\nline2\nline3\n")
-        result = read_file(str(p))
+    def test_reads_full_content(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "f.txt").write_text("line1\nline2\nline3\n")
+        result = read_file("f.txt")
         assert result.status == "ok"
         assert "line1" in result.output
         assert "line2" in result.output
         assert "line3" in result.output
 
-    def test_output_has_line_numbers(self, tmp_path):
-        p = tmp_path / "f.txt"
-        p.write_text("a\nb\nc\n")
-        result = read_file(str(p))
+    def test_output_has_line_numbers(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "f.txt").write_text("a\nb\nc\n")
+        result = read_file("f.txt")
         assert "1\t" in result.output
         assert "2\t" in result.output
 
-    def test_reads_line_range(self, tmp_path):
-        p = tmp_path / "f.txt"
-        p.write_text("a\nb\nc\nd\n")
-        result = read_file(str(p), start_line=2, end_line=3)
+    def test_reads_line_range(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "f.txt").write_text("a\nb\nc\nd\n")
+        result = read_file("f.txt", start_line=2, end_line=3)
         assert result.status == "ok"
         assert "b" in result.output
         assert "c" in result.output
         assert "a" not in result.output
         assert "d" not in result.output
 
-    def test_error_on_missing_file(self, tmp_path):
-        result = read_file(str(tmp_path / "nonexistent.txt"))
+    def test_error_on_missing_file(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        result = read_file("nonexistent.txt")
         assert result.status == "error"
         assert result.error
 
-    def test_error_on_directory(self, tmp_path):
-        result = read_file(str(tmp_path))
+    def test_error_on_directory(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        result = read_file(".")
         assert result.status == "error"
+
+    def test_rejects_path_outside_cwd(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        result = read_file("/etc/passwd")
+        assert result.status == "error"
+        assert "项目目录" in result.error
 
 
 class TestBash:
@@ -84,9 +98,17 @@ class TestBash:
         assert "err" in result.output
 
     def test_timeout(self):
-        result = bash("sleep 60", timeout=1)
+        # 用 Python 子进程替代 sleep，跨平台兼容
+        result = bash('python -c "import time; time.sleep(60)"', timeout=1)
         assert result.status == "error"
         assert "超时" in result.error
+
+    def test_error_output_preserved_for_model(self):
+        """非零退出时 to_tool_message 应保留 stderr 和 exit_code，供模型修复。"""
+        result = bash("echo detail >&2 && exit 2", timeout=5)
+        assert result.status == "error"
+        msg = result.to_tool_message("call_1")
+        assert "exit_code" in msg["content"]
 
 
 # ──────────────────────────────────────────────

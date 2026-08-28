@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Callable
+
 from agent.core.config import Config
 from agent.core.logger import get_logger, setup_logging
 from agent.core.loop import AgentLoop
@@ -26,6 +28,7 @@ def run() -> None:
         on_token=renderer.on_token,
         on_tool_start=renderer.on_tool_start,
         on_tool_end=renderer.on_tool_end,
+        confirm_callback=_make_confirm_callback(),
     )
     router = CommandRouter(state, loop, renderer)
     _start_prompt_session(state, loop, router, renderer)
@@ -45,6 +48,16 @@ def _build_registry(state):
     registry.register("list_dir", list_dir.handler, list_dir.SCHEMA)
     registry.register("todo_write", todo_write.make_handler(state), todo_write.SCHEMA)
     return registry
+
+
+def _make_confirm_callback() -> Callable[[str], str]:
+    """返回在终端读取用户确认的回调（y/a/n）。"""
+    def callback(prompt: str) -> str:
+        try:
+            return input(prompt).strip().lower() or "n"
+        except (KeyboardInterrupt, EOFError):
+            return "n"
+    return callback
 
 
 def _start_prompt_session(state, loop, router, renderer) -> None:
