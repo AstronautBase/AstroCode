@@ -109,3 +109,41 @@ class TestDispatchReturnValue:
     def test_mode_command_returns_true(self):
         router, *_ = _make_router()
         assert router.dispatch("/mode ask") is True
+
+
+# ─── /compact 命令测试 ───────────────────────────────────────────────────────
+
+class TestCompactCommand:
+    def _make_router(self, messages=None):
+        from unittest.mock import MagicMock
+        from agent.tui.commands import CommandRouter
+        from agent.core.state import AgentState, Mode
+        state = AgentState(mode=Mode.AUTO)
+        loop = MagicMock()
+        loop.messages = messages or []
+        loop.working_memory = MagicMock()
+        loop.working_memory.full_summary = ""
+        loop.llm = MagicMock()
+        renderer = MagicMock()
+        return CommandRouter(state, loop, renderer), loop, renderer
+
+    def test_compact_empty_messages_prints_status(self):
+        router, loop, renderer = self._make_router(messages=[])
+        router.dispatch("/compact")
+        renderer.print_status.assert_called_once()
+
+    def test_compact_calls_compress_and_updates_loop(self, monkeypatch):
+        from agent.memory.working_memory import WorkingMemory
+        msgs = [{"role": "user", "content": f"m{i}"} for i in range(15)]
+        router, loop, renderer = self._make_router(messages=msgs)
+        new_wm = WorkingMemory(full_summary="压缩摘要")
+        new_msgs = [{"role": "system", "content": "[压缩摘要]\n压缩摘要"}] + msgs[-10:]
+
+        # _cmd_compact 内部用 from agent.memory.compressor import compress（函数内 import）
+        # 所以应 patch 源模块的属性，Python 会在调用时重新 fetch
+        monkeypatch.setattr(
+            "agent.memory.compressor.compress",
+            lambda m, wm, llm: (new_msgs, new_wm),
+        )
+        router.dispatch("/compact")
+        assert loop.messages == new_msgs

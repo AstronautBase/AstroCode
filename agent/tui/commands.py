@@ -70,7 +70,26 @@ class CommandRouter:
         self.renderer.print_status("会话恢复功能待实现（T-26）")
 
     def _cmd_compact(self, args: str) -> None:
-        self.renderer.print_status("上下文压缩功能待实现（T-28）")
+        from agent.memory.compressor import compress, estimate_tokens, should_compress
+        msgs = self.loop.messages
+        if not msgs:
+            self.renderer.print_status("当前对话历史为空，无需压缩。")
+            return
+        old_tokens = estimate_tokens(msgs)
+        self.renderer.print_status("正在压缩上下文...")
+        try:
+            new_msgs, new_wm = compress(msgs, self.loop.working_memory, self.loop.llm)
+        except Exception as e:
+            self.renderer.print_error(f"压缩失败: {e}")
+            return
+        self.loop.messages = new_msgs
+        self.loop.working_memory = new_wm
+        new_tokens = estimate_tokens(new_msgs)
+        self.renderer.print_status(
+            f"已压缩：{old_tokens} → {new_tokens} tokens，摘要已更新。"
+        )
+        if new_wm.full_summary:
+            self.renderer.print_status(f"摘要内容：{new_wm.full_summary[:200]}...")
 
     def _cmd_clear(self, args: str) -> None:
         self.loop.messages.clear()

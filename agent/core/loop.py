@@ -8,6 +8,7 @@ from agent.core.config import Config
 from agent.core.logger import get_logger
 from agent.core.state import AgentState, Mode
 from agent.llm.client import LLMClient
+from agent.memory.compressor import compress, should_compress
 from agent.memory.prompt_builder import SystemPromptBuilder
 from agent.memory.working_memory import WorkingMemory
 from agent.tools.executor import ToolExecutor
@@ -73,6 +74,14 @@ class AgentLoop:
 
         while self.state.step_count < self.config.max_steps:
             step = self.state.step_count + 1
+
+            # T-20：检查是否需要压缩
+            if should_compress(self.messages, self.config):
+                log.info("触发自动压缩，当前消息数=%d", len(self.messages))
+                self.messages, self.working_memory = compress(
+                    self.messages, self.working_memory, self.llm
+                )
+                log.info("压缩完成，新消息数=%d", len(self.messages))
 
             # 每轮重建 system message（含最新工作记忆）
             sys_msg = self._build_system_message()
