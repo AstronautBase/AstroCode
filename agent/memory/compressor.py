@@ -21,11 +21,51 @@ def should_compress(messages: list[dict], config: Config) -> bool:
     return estimate_tokens(messages) > budget
 
 
-def compress(messages: list[dict], working_memory: WorkingMemory, llm_client) -> tuple[list[dict], WorkingMemory]:
+def compress(
+    messages: list[dict],
+    working_memory: WorkingMemory,
+    llm_client,
+) -> tuple[list[dict], WorkingMemory]:
     """
     压缩消息列表：
     1. 保留最近 RECENT_KEEP 条
     2. 用 LLM 摘要其余消息，更新 working_memory.full_summary
     3. 返回 (新messages, 更新后的working_memory)
     """
-    raise NotImplementedError  # T-20 实现
+    if len(messages) <= RECENT_KEEP:
+        # 消息太少，无需压缩；仍返回副本以保持接口一致
+        return list(messages), working_memory
+
+    old_messages = messages[:-RECENT_KEEP]
+    recent_messages = messages[-RECENT_KEEP:]
+
+    # 构建摘要请求（不传工具，纯摘要）
+    summary_prompt = [
+        {
+            "role": "system",
+            "content": (
+                "请对以下对话历史进行简洁摘要（中文），重点保留：\n"
+                "- 已完成的任务和操作结果\n"
+                "- 关键决策和代码改动\n"
+                "- 遇到的错误及其处理方式\n"
+                "摘要应简洁，不超过 500 字。"
+            ),
+        },
+        *old_messages,
+        {"role": "user", "content": "请总结以上对话历史。"},
+    ]
+
+    response = llm_client.chat(summary_prompt)
+    summary = response.get("content", "")
+
+    # 更新工作记忆（保留已有字段，只更新 full_summary）
+    import dataclasses
+    updated_wm = dataclasses.replace(working_memory, full_summary=summary)
+
+    # 将旧消息替换为单条 system 摘要消息
+    summary_message: dict = {
+        "role": "system",
+        "content": f"[压缩摘要]\n{summary}",
+    }
+
+    return [summary_message] + recent_messages, updated_wm
