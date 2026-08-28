@@ -51,23 +51,32 @@ class CommandRouter:
         return True
 
     def _cmd_mode(self, args: str) -> None:
-        raise NotImplementedError  # T-16 实现
+        if not args:
+            new_mode = self.state.cycle_mode()
+            self.renderer.print_status(f"模式已切换为: {new_mode.value}")
+            return
+        try:
+            new_mode = Mode[args.strip().upper()]
+            self.state.set_mode(new_mode)
+            self.renderer.print_status(f"模式已设置为: {new_mode.value}")
+        except KeyError:
+            self.renderer.print_error(f"未知模式 '{args}'。可用：ask、plan、auto")
 
     def _cmd_sessions(self, args: str) -> None:
-        raise NotImplementedError  # T-26 实现
+        self.renderer.print_status("会话管理功能待实现（T-26）")
 
     def _cmd_resume(self, args: str) -> None:
-        raise NotImplementedError  # T-26 实现
+        self.renderer.print_status("会话恢复功能待实现（T-26）")
 
     def _cmd_compact(self, args: str) -> None:
-        raise NotImplementedError  # T-28 实现
+        self.renderer.print_status("上下文压缩功能待实现（T-28）")
 
     def _cmd_clear(self, args: str) -> None:
         self.loop.messages.clear()
         self.renderer.print_status("对话历史已清空。")
 
     def _cmd_rename(self, args: str) -> None:
-        raise NotImplementedError  # T-19 实现
+        self.renderer.print_status("会话重命名功能待实现（T-19）")
 
     def _cmd_exit(self, args: str) -> None:
         raise SystemExit(0)

@@ -18,4 +18,21 @@ SCHEMA = {
 
 
 def handler(path: str, start_line: int | None = None, end_line: int | None = None) -> ToolResult:
-    raise NotImplementedError  # T-04 实现
+    from pathlib import Path
+
+    try:
+        p = Path(path).resolve()
+        if not p.exists():
+            return ToolResult(status="error", output="", error=f"文件不存在: {path}")
+        if not p.is_file():
+            return ToolResult(status="error", output="", error=f"路径不是文件: {path}")
+
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+        start = (start_line - 1) if start_line else 0
+        end = end_line if end_line else len(lines)
+        selected = lines[start:end]
+
+        content = "".join(f"{start + i + 1}\t{line}" for i, line in enumerate(selected))
+        return ToolResult(status="ok", output=content)
+    except Exception as e:
+        return ToolResult(status="error", output="", error=str(e))

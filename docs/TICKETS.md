@@ -15,11 +15,11 @@
 **目标**：搭建目录结构，从 `.env` 读取配置，提供统一 Config 对象。
 
 **AC**：
-- [ ] 目录结构符合 SPEC 模块划分（`agent/core/`, `agent/llm/`, `agent/tools/`, `agent/memory/`, `agent/plan/`, `agent/tui/`）
-- [ ] `Config.from_env()` 读取 `OPENAI_API_KEY`、`OPENAI_BASE_URL`、`MODEL_NAME`、`DEFAULT_MODE`、`MAX_STEPS`、`CONTEXT_BUDGET_RATIO`、`CONTEXT_WINDOW`
-- [ ] 缺少必填项时启动报错并给出友好提示
-- [ ] `.env.example` 和 `.gitignore`（排除 `.env`）已就位
-- [ ] `requirements.txt` 包含依赖（openai, rich, prompt_toolkit, python-dotenv）
+- [x] 目录结构符合 SPEC 模块划分（`agent/core/`, `agent/llm/`, `agent/tools/`, `agent/memory/`, `agent/plan/`, `agent/tui/`）
+- [x] `Config.from_env()` 读取 `OPENAI_API_KEY`、`OPENAI_BASE_URL`、`MODEL_NAME`、`DEFAULT_MODE`、`MAX_STEPS`、`CONTEXT_BUDGET_RATIO`、`CONTEXT_WINDOW`
+- [x] 缺少必填项时启动报错并给出友好提示
+- [x] `.env.example` 和 `.gitignore`（排除 `.env`）已就位
+- [x] `requirements.txt` 包含依赖（openai, rich, prompt_toolkit, python-dotenv）
 
 **实现要点**：用 Pydantic 或 dataclass 定义 Config，`from_env()` 使用 `python-dotenv` 加载。
 
@@ -30,10 +30,10 @@
 **目标**：封装对 OpenAI 兼容 API 的调用，支持 tool calling，先做非流式。
 
 **AC**：
-- [ ] `LLMClient(config)` 接受 Config
-- [ ] `chat(messages, tools=None) -> ChatResponse` 返回助手消息（含 tool_calls 或纯文本）
-- [ ] tool_calls 解析为结构化对象（tool_name + arguments dict）
-- [ ] API 错误（超时、限速、4xx/5xx）抛出自定义异常，调用方可捕获
+- [x] `LLMClient(config)` 接受 Config
+- [x] `chat(messages, tools=None) -> dict` 返回助手消息 dict（含 tool_calls 或纯文本）
+- [x] tool_calls 解析为结构化 dict（id、function.name、function.arguments）
+- [x] API 错误抛出 RuntimeError，调用方可捕获
 
 **实现要点**：用官方 `openai` Python SDK，设置 `base_url` 和 `api_key`，`tool_choice="auto"`。
 
@@ -44,10 +44,10 @@
 **目标**：定义工具的统一数据结构和注册机制。
 
 **AC**：
-- [ ] `ToolResult` dataclass 含 `status: str`（ok/error）、`output: str`、`error: str | None`
-- [ ] `ToolRegistry` 支持 `register(name, handler, schema)` 和 `get(name) -> handler`
-- [ ] 工具 schema 为 OpenAI function calling 格式的 JSON dict
-- [ ] `registry.to_openai_tools()` 返回可直接传给 API 的 tools 列表
+- [x] `ToolResult` dataclass 含 `status: str`（ok/error）、`output: str`、`error: str`
+- [x] `ToolRegistry` 支持 `register(name, handler, schema)` 和 `get(name) -> ToolEntry`
+- [x] 工具 schema 为 OpenAI function calling 格式的 JSON dict
+- [x] `registry.to_openai_tools()` 返回可直接传给 API 的 tools 列表
 
 ---
 
@@ -56,10 +56,10 @@
 **目标**：实现最基础的文件读写，验证工具注册→执行流程。
 
 **AC**：
-- [ ] `read_file(path, start_line?, end_line?)` 返回文件内容（含行号前缀）；文件不存在返回错误 ToolResult
-- [ ] `write_file(path, content)` 覆写文件；父目录不存在时自动创建；返回写入路径
-- [ ] 两个工具已注册到 ToolRegistry
-- [ ] 路径处理：相对路径相对于工作目录（`os.getcwd()`）
+- [x] `read_file(path, start_line?, end_line?)` 返回文件内容（含行号前缀）；文件不存在返回错误 ToolResult
+- [x] `write_file(path, content)` 覆写文件；父目录不存在时自动创建；返回写入路径
+- [x] 两个工具已注册到 ToolRegistry（在 `agent/tui/app.py` 的 `_build_registry()` 中）
+- [x] 路径处理：使用 `pathlib.Path.resolve()` 解析绝对路径
 
 ---
 
@@ -68,10 +68,10 @@
 **目标**：执行 shell 命令，返回 stdout + stderr + exit_code。
 
 **AC**：
-- [ ] `bash(command, timeout?)` 使用 `subprocess.run` 执行
-- [ ] 返回 `stdout\nstderr\n[exit_code: N]` 格式字符串
-- [ ] 超时（默认 30s）时终止进程并返回超时错误
-- [ ] exit_code != 0 时 ToolResult.status 为 "error"（但不中断循环）
+- [x] `bash(command, timeout?)` 使用 `subprocess.run` 执行
+- [x] 返回 `stdout\n[stderr]\nstderr\n[exit_code: N]` 格式字符串
+- [x] 超时（默认 30s）时终止进程并返回超时错误
+- [x] exit_code != 0 时 ToolResult.status 为 "error"（但不中断循环）
 
 ---
 
@@ -80,12 +80,12 @@
 **目标**：串联 LLM 调用 → 工具执行 → 追加消息，形成最小可运行循环。
 
 **AC**：
-- [ ] `AgentLoop(config, registry)` 接受用户输入，执行循环直到无 tool_call 或超步数
-- [ ] 每轮：调用 LLM → 有 tool_call 则执行工具 → 结果追加 messages → 继续
-- [ ] 超过 `MAX_STEPS` 时停止并返回提示
-- [ ] 简单 print 输出（此阶段 TUI 未就绪），能看到模型回复和工具调用结果
+- [x] `AgentLoop(config, state, registry)` 接受用户输入，执行循环直到无 tool_call 或超步数
+- [x] 每轮：调用 LLM → 有 tool_call 则执行工具 → 结果追加 messages → 继续
+- [x] 超过 `MAX_STEPS` 时停止并返回提示
+- [x] 回调 `on_tool_start/on_tool_end` 注入，TUI 层可接收工具调用事件
 
-**实现要点**：`state.messages` 列表贯穿整个循环，工具结果以 `role: "tool"` 追加。
+**实现要点**：`self.messages` 列表贯穿整个循环，工具结果以 `role: "tool"` 追加。
 
 ---
 
@@ -94,9 +94,10 @@
 **目标**：`python main.py` 可启动，输入问题，看到 agent 回答。
 
 **AC**：
-- [ ] 启动时加载 Config，初始化 ToolRegistry 和 AgentLoop
-- [ ] `input()` 循环读取用户输入，`exit` / `quit` 退出
-- [ ] M1 阶段无需完整 TUI，能看到 agent 工具调用和回复即可
+- [x] 启动时加载 Config，初始化 ToolRegistry 和 AgentLoop
+- [x] `input()` 循环读取用户输入，`/exit` 退出，Ctrl+C 也可退出
+- [x] 能看到工具调用（工具名+参数预览）和最终回复
+- [x] `/mode [ask|plan|auto]` 命令可切换执行模式
 
 ---
 

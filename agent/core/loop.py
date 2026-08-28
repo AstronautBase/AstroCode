@@ -5,11 +5,14 @@ from __future__ import annotations
 from typing import Callable, Iterator
 
 from agent.core.config import Config
+from agent.core.logger import get_logger
 from agent.core.state import AgentState, Mode
 from agent.llm.client import LLMClient
 from agent.memory.working_memory import WorkingMemory
 from agent.tools.executor import ToolExecutor
 from agent.tools.registry import ToolRegistry
+
+log = get_logger(__name__)
 
 
 class AgentLoop:
@@ -36,4 +39,43 @@ class AgentLoop:
 
     def run(self, user_input: str) -> str:
         """执行一轮用户请求，返回最终助手回复文本。"""
-        raise NotImplementedError  # T-06 实现
+        import json
+
+        log.info("用户输入: %s", user_input[:120])
+        self.messages.append({"role": "user", "content": user_input})
+        self.state.reset_steps()
+
+        tools = self.registry.to_openai_tools() or None
+
+        while self.state.step_count < self.config.max_steps:
+            step = self.state.step_count + 1
+            log.debug("step=%d 消息数=%d 调用 LLM", step, len(self.messages))
+            response = self.llm.chat(self.messages, tools)
+            self.messages.append(response)
+            self.state.increment_step()
+
+            tool_calls = response.get("tool_calls")
+            if not tool_calls:
+                content = response.get("content", "")
+                log.info("step=%d 无工具调用，循环终止。回复长度=%d", step, len(content))
+                return content
+
+            log.debug("step=%d 工具调用数=%d", step, len(tool_calls))
+            for tc in tool_calls:
+                name = tc["function"]["name"]
+                try:
+                    args = json.loads(tc["function"]["arguments"])
+                except json.JSONDecodeError:
+                    args = {}
+
+                log.info("调用工具 %s，参数=%s", name, str(args)[:200])
+                self.on_tool_start(name, args)
+                result = self.executor.execute(name, args)
+                outcome = result.output if result.status == "ok" else result.error
+                log.info("工具 %s 结果 status=%s，输出长度=%d", name, result.status, len(outcome))
+                self.on_tool_end(name, outcome)
+
+                self.messages.append(result.to_tool_message(tc["id"]))
+
+        log.warning("达到最大步骤数 %d，强制终止", self.config.max_steps)
+        return "[已达到最大步骤数，任务中止]"

@@ -19,6 +19,7 @@ class Config:
     max_steps: int = 50
     context_budget_ratio: float = 0.7
     context_window: int = 128000
+    log_level: str = "INFO"
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -34,4 +35,5 @@ class Config:
             max_steps=int(os.getenv("MAX_STEPS", "50")),
             context_budget_ratio=float(os.getenv("CONTEXT_BUDGET_RATIO", "0.7")),
             context_window=int(os.getenv("CONTEXT_WINDOW", "128000")),
+            log_level=os.getenv("LOG_LEVEL", "INFO"),
         )

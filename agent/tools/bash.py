@@ -17,4 +17,26 @@ SCHEMA = {
 
 
 def handler(command: str, timeout: int = 30) -> ToolResult:
-    raise NotImplementedError  # T-05 实现
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            command,
+            shell=True,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        parts = []
+        if result.stdout:
+            parts.append(result.stdout)
+        if result.stderr:
+            parts.append(f"[stderr]\n{result.stderr}")
+        parts.append(f"[exit_code: {result.returncode}]")
+        output = "\n".join(parts).strip()
+        status = "ok" if result.returncode == 0 else "error"
+        return ToolResult(status=status, output=output)
+    except subprocess.TimeoutExpired:
+        return ToolResult(status="error", output="", error=f"命令超时（>{timeout}s）")
+    except Exception as e:
+        return ToolResult(status="error", output="", error=str(e))

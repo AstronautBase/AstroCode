@@ -17,4 +17,12 @@ SCHEMA = {
 
 
 def handler(path: str, content: str) -> ToolResult:
-    raise NotImplementedError  # T-04 实现
+    from pathlib import Path
+
+    try:
+        p = Path(path).resolve()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+        return ToolResult(status="ok", output=f"已写入 {p}（{len(content)} 字节）")
+    except Exception as e:
+        return ToolResult(status="error", output="", error=str(e))

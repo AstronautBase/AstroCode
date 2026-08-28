@@ -34,7 +34,33 @@ class ToolExecutor:
         执行工具，先过权限门。
         confirm_callback(prompt) -> bool：用于 ask 模式下请求用户确认，返回 True 表示同意。
         """
-        raise NotImplementedError  # T-10 实现
+        entry = self.registry.get(tool_name)
+        if entry is None:
+            return ToolResult(status="error", output="", error=f"未知工具: {tool_name}")
+
+        # ask 模式：写操作和 bash 执行前询问用户
+        if self.state.mode.value == "ask" and confirm_callback is not None:
+            write_tools = {"write_file", "edit_file", "bash"}
+            if tool_name in write_tools:
+                prompt = f"执行 {tool_name}({json.dumps(arguments, ensure_ascii=False)[:80]})？[y/N] "
+                if not confirm_callback(prompt):
+                    return ToolResult(status="error", output="", error="用户拒绝执行")
+
+        # auto 模式：危险 bash 命令分级确认
+        if tool_name == "bash" and self.state.mode.value == "auto":
+            cmd = arguments.get("command", "")
+            if self._is_dangerous_bash(cmd) and not self._is_trusted(cmd):
+                if confirm_callback is not None:
+                    prompt = f"[危险命令] {cmd}\n确认执行？[y/N] "
+                    if confirm_callback(prompt):
+                        self.state.trusted_commands.append(cmd)
+                    else:
+                        return ToolResult(status="error", output="", error="用户拒绝执行危险命令")
+
+        try:
+            return entry.handler(**arguments)
+        except Exception as e:
+            return ToolResult(status="error", output="", error=str(e))
 
     def _is_dangerous_bash(self, command: str) -> bool:
         return any(pattern in command for pattern in DANGEROUS_PATTERNS)

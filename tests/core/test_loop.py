@@ -1,0 +1,108 @@
+"""Agent 主循环测试：mock LLM 注入预设响应序列，验证循环行为。"""
+
+import json
+import pytest
+from unittest.mock import MagicMock, patch
+from agent.core.config import Config
+from agent.core.loop import AgentLoop
+from agent.core.state import AgentState, Mode
+from agent.tools.executor import ToolResult
+from agent.tools.registry import ToolRegistry
+
+
+def _make_loop(responses: list[dict]) -> AgentLoop:
+    """创建 AgentLoop，mock LLM 按顺序返回预设 responses。"""
+    config = Config(
+        api_key="test",
+        base_url="http://localhost",
+        model="test-model",
+        max_steps=10,
+    )
+    state = AgentState(mode=Mode.AUTO)
+    registry = ToolRegistry()
+    registry.register(
+        "echo",
+        lambda msg: ToolResult(status="ok", output=f"ECHO:{msg}"),
+        {"name": "echo"},
+    )
+
+    loop = AgentLoop(config=config, state=state, registry=registry)
+
+    response_iter = iter(responses)
+    loop.llm.chat = lambda messages, tools=None: next(response_iter)
+    return loop
+
+
+class TestAgentLoop:
+    def test_immediate_text_response(self):
+        """LLM 直接回文字，不调用工具，一步返回。"""
+        loop = _make_loop([{"role": "assistant", "content": "hello"}])
+        result = loop.run("hi")
+        assert result == "hello"
+        assert loop.state.step_count == 1
+
+    def test_tool_call_then_text(self):
+        """LLM 先调用工具，再返回文字，正常终止。"""
+        tool_call_response = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "echo", "arguments": json.dumps({"msg": "test"})},
+                }
+            ],
+        }
+        text_response = {"role": "assistant", "content": "done"}
+        loop = _make_loop([tool_call_response, text_response])
+        result = loop.run("run echo")
+        assert result == "done"
+        assert loop.state.step_count == 2
+
+    def test_tool_result_appended_to_messages(self):
+        """工具结果以 role=tool 追加到 messages。"""
+        tool_call_response = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_x",
+                    "type": "function",
+                    "function": {"name": "echo", "arguments": json.dumps({"msg": "world"})},
+                }
+            ],
+        }
+        text_response = {"role": "assistant", "content": "ok"}
+        loop = _make_loop([tool_call_response, text_response])
+        loop.run("test")
+        tool_results = [m for m in loop.messages if m.get("role") == "tool"]
+        assert len(tool_results) == 1
+        assert "ECHO:world" in tool_results[0]["content"]
+
+    def test_max_steps_terminates_loop(self):
+        """超过 MAX_STEPS 时循环终止，返回中止提示。"""
+        # 每次都返回 tool_call，永不终止
+        endless_call = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_n",
+                    "type": "function",
+                    "function": {"name": "echo", "arguments": json.dumps({"msg": "x"})},
+                }
+            ],
+        }
+        # max_steps=10，准备 20 个响应
+        loop = _make_loop([endless_call] * 20)
+        result = loop.run("infinite")
+        assert "最大步骤数" in result
+        assert loop.state.step_count == 10
+
+    def test_user_message_appended(self):
+        """用户输入被追加到 messages。"""
+        loop = _make_loop([{"role": "assistant", "content": "ok"}])
+        loop.run("my question")
+        user_msgs = [m for m in loop.messages if m.get("role") == "user"]
+        assert any("my question" in m["content"] for m in user_msgs)

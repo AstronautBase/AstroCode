@@ -177,6 +177,78 @@ handler: callable  # 实际执行函数，返回 ToolResult
 
 当前 stub 文件中 `raise NotImplementedError` 标注了对应 ticket 编号（如 `# T-04 实现`）。实现时删除 `raise NotImplementedError` 这行，按 TICKETS.md 中的 AC 完成实现。
 
+### 编码要求
+1. 编码前先理清思路：遇到不确定的内容主动提问，不要凭空猜测；存在多种解读方向时逐一列出；如果发现有更简洁高效的实现方案，主动提出建议。
+2. 坚持简洁优先原则：用最少代码实现需求，不为临时一次性功能搭建复杂抽象层，不必为极低概率的场景编写容错逻辑；冗余代码及时精简。
+3. 只修改必要内容：绝不顺手重构运行正常的代码，不改动无关代码与原有注释；发现无效代码可以标注提醒，不要直接删除。
+4. 以目标为导向执行：先明确任务完成标准，再着手操作；修复、新增、重构类任务，优先设计验证方案，循环自检直至达标。
+---
+
+## 测试规范
+
+### 运行测试
+
+```bash
+source .venv/Scripts/activate   # 先激活 .venv
+pytest                           # 运行全部测试
+pytest tests/tools/              # 只跑工具测试
+pytest tests/core/               # 只跑主循环测试
+pytest --cov=agent               # 带覆盖率报告
+```
+
+**实现任何功能后必须运行对应测试，确保全部通过再提交。**
+
+### 测试原则
+
+- 框架：`pytest`，测试目录结构与 `agent/` 对应（`tests/tools/`、`tests/memory/` 等）
+- **只测外部行为**（输入→输出），不测私有方法或内部状态
+- **优先集成测试**：工具层 mock LLM，在真实临时文件系统上运行；主循环用 mock LLM 注入预设响应序列验证循环行为
+- 每个测试用 `tmp_path` fixture 隔离文件操作，不污染真实目录
+- TUI 渲染、键盘快捷键、LLM 输出质量：手动验证，不写自动化测试
+
+### 测试接缝（优先覆盖）
+
+1. **工具执行器**：`ToolExecutor.execute(tool_name, args)` → `ToolResult`，无需 LLM
+2. **Agent 主循环**：mock `LLMClient.chat()`，注入预设响应序列，验证终止条件
+3. **会话持久化**：`SessionStore` 序列化/反序列化往返一致
+4. **压缩器**：mock LLM，验证输出 messages 缩短、L2 摘要非空
+
+---
+
+## 日志系统
+
+运行时日志写入 `logs/agent.log`（不影响 TUI 输出），在另一个终端实时观测：
+
+```bash
+# Git Bash / Linux
+tail -f logs/agent.log
+
+# PowerShell
+Get-Content logs/agent.log -Wait
+```
+
+### 日志级别（在 `.env` 中配置）
+
+```bash
+LOG_LEVEL=DEBUG   # 查看 LLM 请求/响应、token 用量、每步状态
+LOG_LEVEL=INFO    # 只看关键事件（默认，生产友好）
+```
+
+### 日志内容覆盖
+
+- `agent.tui.app`：启动参数
+- `agent.llm.client`：每次 API 请求的 model/messages 数量、响应的 finish_reason/token 用量
+- `agent.core.loop`：每步的工具调用、结果 status、循环终止原因
+
+新增模块时，在文件顶部加：
+
+```python
+from agent.core.logger import get_logger
+log = get_logger(__name__)
+```
+
+然后在关键路径上加 `log.info(...)` / `log.debug(...)`。
+
 ---
 
 ## 开发流程
@@ -190,9 +262,9 @@ handler: callable  # 实际执行函数，返回 ToolResult
 
 ### 实现完成后
 
-- 对照 AC 逐项验证
-- 运行相关测试（若已有）
-- 在 TICKETS.md 中标记 AC 已完成（`- [x]`）
+1. 对照 AC 逐项验证
+2. **运行 `pytest` 确认全部测试通过**（新功能需同时补充对应测试）
+3. 在 TICKETS.md 中标记 AC 已完成（`- [x]`）
 
 ### 文档位置速查
 
@@ -219,6 +291,14 @@ handler: callable  # 实际执行函数，返回 ToolResult
 ## 快速启动
 
 ```bash
+# 0. 创建并激活虚拟环境
+python -m venv .venv
+
+# 激活（Git Bash / Windows）
+source .venv/Scripts/activate
+# 或（PowerShell）
+.venv\Scripts\Activate.ps1
+
 # 1. 安装依赖
 pip install -r requirements.txt
 
@@ -228,4 +308,10 @@ cp .env.example .env
 
 # 3. 启动
 python main.py
+
+# 4. 运行测试
+pytest
+pytest --cov=agent   # 带覆盖率报告
 ```
+
+> **注意**：每次新开终端都需要重新激活 `.venv`。
