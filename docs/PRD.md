@@ -57,6 +57,12 @@
 **场景 D：长任务分次完成（会话恢复）**  
 用户昨天开始的重构任务未完成，今天启动 agent 后用 `/resume` 恢复会话，agent 重新加载历史上下文继续工作。
 
+**场景 E：复用行为模板（Skill）**  
+用户在项目 `.astro/skills/review/SKILL.md` 中定义了代码审查规范，每次只需输入 `/review` 即可触发，agent 按预设 prompt 执行审查，无需重复描述要求。
+
+**场景 F：子任务隔离执行（Subagent）**  
+用户要求 agent 同时实现功能并写测试，主 agent 在写完代码后自主调用 `dispatch_subagent(role="test_writer", ...)` 将写测试任务交给独立 subagent，两个上下文互不干扰。
+
 ---
 
 ## 3. 功能需求
@@ -79,6 +85,8 @@
 | /compact 手动压缩 | P2 | 演示时展示记忆设计 |
 | Shift+Tab 模式切换 | P2 | 体验加分，非核心 |
 | 斜杠命令集（/sessions 等） | P2 | 易用性，非核心 |
+| Skill 系统（`/<name>` + 目录加载 + index 注入） | P2 | 差异化亮点，可复用行为模板 |
+| Subagent 系统（dispatch_subagent + 内置角色） | P2 | 差异化亮点，复杂任务子任务隔离 |
 
 ### 3.2 P0 功能详细需求
 
@@ -275,14 +283,14 @@
 
 | 功能 | 排除理由 |
 |------|----------|
-| 多 agent 协作/子 agent 派发 | 超出项目时间范围 |
 | Web UI / 浏览器界面 | 项目要求 TUI，Web 增加前后端工作量 |
 | RAG / 向量检索 | 128k+ context window 场景下非必需 |
-| 插件系统 / 第三方工具扩展 | 过度设计 |
 | 跨会话的权限记忆 | trusted commands 仅当前会话有效，简化实现 |
 | 多文件 diff 预览 | ask 模式只做简单文本确认，足够演示 |
 | CI/CD 集成 | 纯本地工具 |
 | 多用户 / 权限管理 | 单用户本地工具 |
+| 并行 subagent | 终端输出交织，体验差；串行足够演示 |
+| Skill 参数化模板（$ARGS 替换） | 静态 prompt 已够用，动态性由 agent 推理提供 |
 
 ---
 
@@ -292,15 +300,22 @@
 main.py
 └── tui/app.py          ← prompt_toolkit 事件循环入口
     ├── tui/renderer.py         ← rich 渲染：流式输出、工具面板、计划进度
-    ├── tui/commands.py         ← 斜杠命令路由
+    ├── tui/commands.py         ← 斜杠命令路由（含动态 skill 命令）
     └── core/loop.py            ← Agent 主循环
         ├── core/state.py           ← 全局状态（模式、步数、当前计划）
         ├── llm/client.py           ← OpenAI 兼容客户端
         ├── llm/stream.py           ← 流式响应处理
         ├── tools/executor.py       ← 工具执行器（含权限门）
-        │   └── tools/*.py          ← 8 个工具实现
+        │   └── tools/*.py          ← 8+2 个工具（含 load_skill, dispatch_subagent）
         ├── plan/planner.py         ← 计划生成（LLM 调用）
         ├── plan/tracker.py         ← 计划步骤状态机
+        ├── skills/
+        │   ├── loader.py           ← 扫描 skill 目录，解析 SKILL.md
+        │   ├── registry.py         ← SkillRegistry：index + 按需全量加载
+        │   └── builtins.py         ← 内置 skill 定义（Python dict）
+        ├── subagent/
+        │   ├── runner.py           ← SubagentRunner：嵌套 AgentLoop
+        │   └── roles.py            ← 内置角色模板（code_review 等）
         └── memory/
             ├── working_memory.py   ← L2 增量更新
             ├── session.py          ← JSON 持久化
@@ -317,7 +332,8 @@ main.py
 | M2：核心功能 | 全部 8 工具 + 三模式 + 计划流程 + 流式输出 | M1+3天 |
 | M3：记忆层 | L2 工作记忆 + 上下文压缩 + L3 项目记忆 + 会话 JSON | M2+2天 |
 | M4：体验打磨 | 会话恢复 + Shift+Tab + 工具折叠展示 + 错误处理完善 | M3+2天 |
-| M5：提交准备 | README.txt + 演示视频录制 + 仓库清理 | 2026-09-01 |
+| M5：Skill & Subagent | Skill 加载/注册/触发 + Subagent 派发 + 内置角色 + TUI 渲染 | M4+2天 |
+| M6：提交准备 | README.txt + 演示视频录制 + 仓库清理 | 2026-09-02 |
 
 ---
 

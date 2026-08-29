@@ -69,6 +69,18 @@
 37. 作为用户，输入 `/sessions` 查看历史会话列表（含名称、时间、摘要），使我能找到想恢复的会话。
 38. 作为用户，输入 `/resume <id或名称>` 恢复指定会话，agent 重新加载历史并继续，使长任务可以分多次完成。
 
+### Skill 系统
+40. 作为用户，我想在 `~/.astrocode/skills/` 或项目 `.astro/skills/` 目录中放置 skill 目录（含 `SKILL.md`），使 agent 启动时自动识别这些可复用的行为模板。
+41. 作为用户，我想输入 `/<skill-name>` 触发指定 skill，agent 立即以该 skill 的 prompt 指引行事，使我无需每次重新描述规范和要求。
+42. 作为用户，我想让 agent 在 system prompt 中看到所有可用 skill 的名称和描述，使它能自主判断是否需要加载某个 skill 来辅助当前任务。
+43. 作为用户，我想项目级 skill 能覆盖全局同名 skill，使我能为特定项目定制行为而不影响其他项目。
+
+### Subagent 系统
+44. 作为用户，我想让主 agent 能自主决定将某个子任务派发给独立的 subagent 执行，使复杂任务的子步骤上下文相互隔离、不干扰主对话。
+45. 作为用户，我想通过自然语言（如"派一个 subagent 去审查 src/"）显式要求主 agent 使用 subagent，使我能按需控制任务的执行方式。
+46. 作为用户，我想在 TUI 中看到 subagent 的执行过程（带缩进的工具调用和输出），使我能追踪子任务的进展。
+47. 作为用户，我想通过 `role` 参数指定内置 subagent 角色（code_review / test_writer / doc_writer / refactor），使我无需为常见任务编写 system prompt。
+
 ### 配置
 39. 作为用户，我能通过 `.env` 文件配置 `OPENAI_API_KEY`、`OPENAI_BASE_URL`、`MODEL_NAME`、`DEFAULT_MODE`、`MAX_STEPS`，使部署任何 OpenAI 兼容的提供商都只需改配置而不改代码。
 
@@ -78,9 +90,11 @@
 
 - **`agent/core/`** — 主循环（loop.py）、全局状态（state.py，含模式、步数计数器、当前计划）、配置（config.py，从 .env 读取）
 - **`agent/llm/`** — OpenAI 兼容客户端封装（client.py）、流式响应处理（stream.py）
-- **`agent/tools/`** — 工具注册表（registry.py）、执行器含权限门（executor.py）、各工具实现（8 个文件）
+- **`agent/tools/`** — 工具注册表（registry.py）、执行器含权限门（executor.py）、各工具实现（含 load_skill、dispatch_subagent）
 - **`agent/memory/`** — L2 工作记忆（working_memory.py）、会话 JSON 持久化（session.py）、上下文压缩器（compressor.py）
 - **`agent/plan/`** — 计划生成（planner.py）、步骤状态追踪（tracker.py）
+- **`agent/skills/`** — Skill 扫描加载（loader.py）、注册表（registry.py）、内置 skill 定义（builtins.py）
+- **`agent/subagent/`** — SubagentRunner（runner.py）、内置角色模板（roles.py）
 - **`agent/tui/`** — prompt_toolkit 应用入口（app.py）、rich 渲染（renderer.py）、斜杠命令路由（commands.py）
 - **`sessions/`** — 会话 JSON 文件存放目录
 
@@ -182,6 +196,8 @@ Mock LLM client，注入预设的"先返回 tool_call，再返回纯文本"序�
 - 主循环：≥3 种场景（无工具调用立即终止、多轮工具调用后终止、MAX_STEPS 超限）
 - 会话 JSON 序列化/反序列化
 - 压缩触发逻辑
+- Skill 加载：目录扫描、优先级覆盖、load_skill 工具返回正确内容
+- Subagent：SubagentRunner mock LLM 运行终止、嵌套深度超限返回 error、dispatch_subagent 工具端到端
 
 ### 测试不覆盖
 
@@ -191,14 +207,15 @@ Mock LLM client，注入预设的"先返回 tool_call，再返回纯文本"序�
 
 ## Out of Scope
 
-- 多 agent 协作（子 agent 派发）
 - 远程会话（所有内容本地运行）
 - Web UI / 浏览器访问
-- 插件系统 / 第三方工具扩展
 - 跨会话的分级确认记忆（trusted patterns 仅当前会话有效）
 - 上下文窗口超限的滑动窗口截断（使用 LLM 摘要替代）
 - RAG / 向量检索
 - 多文件 diff 预览（ask 模式只做简单文本确认）
+- 并行 subagent（多线程/多进程），仅支持串行派发
+- Skill 参数化模板替换（$ARGS/$INPUT），skill prompt 为静态文本
+- Skill 版本管理与发布平台
 
 ## Further Notes
 

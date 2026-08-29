@@ -44,7 +44,9 @@ AstroCode/
 │   │   ├── glob_tool.py
 │   │   ├── grep_tool.py
 │   │   ├── list_dir.py
-│   │   └── todo_write.py
+│   │   ├── todo_write.py
+│   │   ├── load_skill.py       ← 加载指定 skill 的完整 prompt 内容
+│   │   └── dispatch_subagent.py ← 派发子任务给独立 SubagentRunner
 │   ├── memory/
 │   │   ├── working_memory.py  ← L2 工作记忆，每次工具调用后增量更新
 │   │   ├── session.py         ← Session + SessionStore（JSON 文件持久化）
@@ -52,10 +54,17 @@ AstroCode/
 │   ├── plan/
 │   │   ├── planner.py      ← Planner.generate()：LLM 生成 JSON 计划
 │   │   └── tracker.py      ← PlanTracker：步骤状态机 pending→running→done/failed
+│   ├── skills/
+│   │   ├── loader.py       ← SkillLoader：扫描目录，解析 SKILL.md frontmatter
+│   │   ├── registry.py     ← SkillRegistry：index + 按需加载 + 缓存
+│   │   └── builtins.py     ← 内置 skill（commit/review/test/refactor）
+│   ├── subagent/
+│   │   ├── runner.py       ← SubagentRunner：嵌套 AgentLoop，MAX_DEPTH=2
+│   │   └── roles.py        ← 内置角色模板（code_review/test_writer 等）
 │   └── tui/
 │       ├── app.py          ← prompt_toolkit 入口，组装所有依赖
 │       ├── renderer.py     ← Rich 渲染：流式输出、工具折叠、计划进度
-│       └── commands.py     ← CommandRouter：斜杠命令路由
+│       └── commands.py     ← CommandRouter：斜杠命令路由（含动态 skill 命令）
 ├── sessions/               ← 会话 JSON 文件（sessions/{id}.json）
 └── docs/
     ├── SPEC.md             ← 功能规格（测试接缝、接口契约）
