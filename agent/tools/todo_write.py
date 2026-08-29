@@ -27,54 +27,67 @@ SCHEMA = {
 
 def make_handler(state):
     """返回绑定了 state 的 handler，todo 列表存在 state.todo_items 中。"""
+
+    def _list_todos(_items: list | None) -> ToolResult:
+        todos = state.todo_items
+        if not todos:
+            return ToolResult(status="ok", output="（Todo 列表为空）")
+        lines = [
+            f"[{'x' if t['done'] else ' '}] {t['id']}. {t['text']}"
+            for t in todos
+        ]
+        return ToolResult(status="ok", output="\n".join(lines))
+
+    def _add_todos(items: list | None) -> ToolResult:
+        if not items:
+            return ToolResult(status="error", output="", error="add 操作需要提供 items")
+        todos = state.todo_items
+        next_id = max((t["id"] for t in todos), default=0) + 1
+        added = []
+        for text in items:
+            todos.append({"id": next_id, "text": str(text), "done": False})
+            added.append(f"{next_id}. {text}")
+            next_id += 1
+        return ToolResult(status="ok", output="已添加：\n" + "\n".join(added))
+
+    def _complete_todos(items: list | None) -> ToolResult:
+        if not items:
+            return ToolResult(status="error", output="", error="complete 操作需要提供 items（ID 列表）")
+        todos = state.todo_items
+        ids = {int(i) for i in items}
+        completed = []
+        for t in todos:
+            if t["id"] in ids:
+                t["done"] = True
+                completed.append(str(t["id"]))
+        if not completed:
+            return ToolResult(status="error", output="", error=f"未找到 ID：{items}")
+        return ToolResult(status="ok", output=f"已完成：{', '.join(completed)}")
+
+    def _remove_todos(items: list | None) -> ToolResult:
+        if not items:
+            return ToolResult(status="error", output="", error="remove 操作需要提供 items（ID 列表）")
+        todos = state.todo_items
+        ids = {int(i) for i in items}
+        before = len(todos)
+        state.todo_items = [t for t in todos if t["id"] not in ids]
+        removed = before - len(state.todo_items)
+        return ToolResult(status="ok", output=f"已删除 {removed} 项")
+
+    _dispatch = {
+        "list": _list_todos,
+        "add": _add_todos,
+        "complete": _complete_todos,
+        "remove": _remove_todos,
+    }
+
     def handler(action: str, items: list | None = None) -> ToolResult:
         try:
-            todos = state.todo_items
-
-            if action == "list":
-                if not todos:
-                    return ToolResult(status="ok", output="（Todo 列表为空）")
-                lines = []
-                for t in todos:
-                    mark = "x" if t["done"] else " "
-                    lines.append(f"[{mark}] {t['id']}. {t['text']}")
-                return ToolResult(status="ok", output="\n".join(lines))
-
-            elif action == "add":
-                if not items:
-                    return ToolResult(status="error", output="", error="add 操作需要提供 items")
-                next_id = max((t["id"] for t in todos), default=0) + 1
-                added = []
-                for text in items:
-                    todos.append({"id": next_id, "text": str(text), "done": False})
-                    added.append(f"{next_id}. {text}")
-                    next_id += 1
-                return ToolResult(status="ok", output="已添加：\n" + "\n".join(added))
-
-            elif action == "complete":
-                if not items:
-                    return ToolResult(status="error", output="", error="complete 操作需要提供 items（ID 列表）")
-                ids = {int(i) for i in items}
-                completed = []
-                for t in todos:
-                    if t["id"] in ids:
-                        t["done"] = True
-                        completed.append(str(t["id"]))
-                if not completed:
-                    return ToolResult(status="error", output="", error=f"未找到 ID：{items}")
-                return ToolResult(status="ok", output=f"已完成：{', '.join(completed)}")
-
-            elif action == "remove":
-                if not items:
-                    return ToolResult(status="error", output="", error="remove 操作需要提供 items（ID 列表）")
-                ids = {int(i) for i in items}
-                before = len(todos)
-                state.todo_items = [t for t in todos if t["id"] not in ids]
-                removed = before - len(state.todo_items)
-                return ToolResult(status="ok", output=f"已删除 {removed} 项")
-
-            else:
+            fn = _dispatch.get(action)
+            if fn is None:
                 return ToolResult(status="error", output="", error=f"未知 action：{action}，支持 add/complete/remove/list")
+            return fn(items)
         except Exception as e:
             return ToolResult(status="error", output="", error=str(e))
+
     return handler

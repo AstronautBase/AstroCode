@@ -30,8 +30,24 @@ class Plan:
 
 
 class Planner:
+    MAX_RETRIES = 2
+
     def __init__(self, llm_client):
         self.llm = llm_client
+
+    def _call_llm(self, messages: list[dict]) -> dict:
+        """发起一次 LLM 调用，返回响应 dict。"""
+        return self.llm.chat(messages, tools=None)
+
+    def _parse_response(self, resp: dict) -> Plan:
+        """将 LLM 响应解析为 Plan；解析失败抛 ValueError。"""
+        try:
+            data = json.loads(resp["content"])
+            plan = Plan.from_dict(data)
+            log.info("计划生成成功：%d 步", len(plan.steps))
+            return plan
+        except (json.JSONDecodeError, KeyError, TypeError) as e:
+            raise ValueError(f"计划 JSON 解析失败: {e}") from e
 
     def generate(self, user_request: str, messages: list[dict]) -> Plan:
         """
@@ -43,25 +59,22 @@ class Planner:
             {"role": "user", "content": user_request},
         ]
         log.debug("生成计划：%s", user_request[:100])
-        resp = self.llm.chat(msgs, tools=None)
+        resp = self._call_llm(msgs)
 
-        for attempt in range(2):
+        for attempt in range(self.MAX_RETRIES):
             try:
-                data = json.loads(resp["content"])
-                plan = Plan.from_dict(data)
-                log.info("计划生成成功：%d 步", len(plan.steps))
-                return plan
-            except (json.JSONDecodeError, KeyError, TypeError) as e:
+                return self._parse_response(resp)
+            except ValueError as e:
                 log.warning("计划 JSON 解析失败（第 %d 次）: %s", attempt + 1, e)
-                if attempt == 0:
+                if attempt < self.MAX_RETRIES - 1:
                     retry_msg = {
                         "role": "user",
                         "content": "请只返回 JSON，不要包含其他文字。格式：{\"goal\":\"...\",\"steps\":[{\"id\":1,\"desc\":\"...\",\"status\":\"pending\"}]}",
                     }
-                    resp = self.llm.chat(msgs + [resp, retry_msg], tools=None)
+                    resp = self._call_llm(msgs + [resp, retry_msg])
                 else:
                     raise ValueError(
-                        f"计划生成失败：LLM 未返回合法 JSON（两次尝试均失败）"
+                        "计划生成失败：LLM 未返回合法 JSON（两次尝试均失败）"
                     ) from e
         # 不应到达此处
         raise ValueError("计划生成失败")

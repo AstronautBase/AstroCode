@@ -60,6 +60,20 @@ class LLMClient:
             ]
         return result
 
+    @staticmethod
+    def _new_tool_call_entry() -> dict:
+        return {"id": "", "type": "function", "function": {"name": "", "arguments": ""}}
+
+    def _merge_tool_call_delta(self, buf: dict, tc) -> None:
+        """将单个 tool_call delta 合并到 buf 中。"""
+        if tc.id:
+            buf["id"] = tc.id
+        if tc.function:
+            if tc.function.name:
+                buf["function"]["name"] += tc.function.name
+            if tc.function.arguments:
+                buf["function"]["arguments"] += tc.function.arguments
+
     def stream(self, messages: list[dict], tools: list[dict] | None = None) -> Generator[str | dict, None, None]:
         """流式调用：yield str（文本 token）或 dict（完整 tool_call）。"""
         import openai
@@ -96,19 +110,8 @@ class LLMClient:
                     for tc in delta.tool_calls:
                         idx = tc.index
                         if idx not in tool_calls_buf:
-                            tool_calls_buf[idx] = {
-                                "id": "",
-                                "type": "function",
-                                "function": {"name": "", "arguments": ""},
-                            }
-                        buf = tool_calls_buf[idx]
-                        if tc.id:
-                            buf["id"] = tc.id
-                        if tc.function:
-                            if tc.function.name:
-                                buf["function"]["name"] += tc.function.name
-                            if tc.function.arguments:
-                                buf["function"]["arguments"] += tc.function.arguments
+                            tool_calls_buf[idx] = self._new_tool_call_entry()
+                        self._merge_tool_call_delta(tool_calls_buf[idx], tc)
         except Exception as e:
             log.error("LLM 流式迭代中断: %s", e)
             raise RuntimeError(f"LLM 流式迭代失败: {e}") from e

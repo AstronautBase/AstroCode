@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 _MAX_ITEMS = 20
+_RECENT_DISPLAY: int = 10  # to_system_prompt_section() 中展示最近步骤数
 
 
 @dataclass
@@ -56,7 +57,7 @@ class WorkingMemory:
 
         if self.completed_steps:
             lines.append("\n已完成步骤：")
-            for s in self.completed_steps[-10:]:  # 只展示最近 10 条
+            for s in self.completed_steps[-_RECENT_DISPLAY:]:  # 只展示最近 _RECENT_DISPLAY 条
                 lines.append(f"  - {s}")
 
         if self.failed_attempts:

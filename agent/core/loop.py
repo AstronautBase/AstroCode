@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Callable, Iterator
+import json
+from pathlib import Path
+from typing import Callable
 
 from agent.core.config import Config
 from agent.core.logger import get_logger
@@ -70,10 +72,70 @@ class AgentLoop:
             raise LLMError(str(e)) from e
         return "".join(text_parts), tool_calls
 
+    def _check_and_compress(self) -> None:
+        """T-20：若消息超出 token 预算则触发上下文压缩。"""
+        if should_compress(self.messages, self.config):
+            log.info("触发自动压缩，当前消息数=%d", len(self.messages))
+            self.messages, self.working_memory = compress(
+                self.messages, self.working_memory, self.llm
+            )
+            log.info("压缩完成，新消息数=%d", len(self.messages))
+
+    def _parse_tool_call(self, tc: dict) -> tuple[str, dict]:
+        """解析单个 tool_call 结构，返回 (name, args)。解析失败抛 ValueError。"""
+        try:
+            name = tc["function"]["name"]
+            try:
+                args = json.loads(tc["function"]["arguments"])
+            except json.JSONDecodeError:
+                args = {}
+            return name, args
+        except (KeyError, TypeError) as e:
+            raise ValueError(f"tool_call 结构无效: {e}") from e
+
+    def _refresh_project_memory_if_needed(
+        self, name: str, args: dict, result: ToolResult
+    ) -> None:
+        """T-21：write_file 写入 project_memory.md 后立即刷新 L3 缓存。"""
+        if name == "write_file" and result.status == "ok":
+            if str(args.get("path", "")).endswith("project_memory.md"):
+                pm_path = Path("project_memory.md")
+                if pm_path.exists():
+                    try:
+                        self.project_memory = pm_path.read_text(encoding="utf-8")
+                        log.info("已重新加载项目记忆 %d 字符", len(self.project_memory))
+                    except OSError as e:
+                        log.warning("重新加载项目记忆失败: %s", e)
+
+    def _execute_tool_calls(self, tool_calls: list[dict]) -> None:
+        """执行本轮所有工具调用，将结果追加到 messages。"""
+        for tc in tool_calls:
+            try:
+                name, args = self._parse_tool_call(tc)
+            except ValueError as e:
+                tc_id = tc.get("id", "tool_error") if isinstance(tc, dict) else "tool_error"
+                log.warning("tool_call 结构缺失字段: %s，tc=%s", e, str(tc)[:200])
+                err_result = ToolResult(status="error", output="", error=str(e))
+                self.messages.append(err_result.to_tool_message(tc_id))
+                continue
+
+            log.info("调用工具 %s，参数=%s", name, str(args)[:200])
+            self.on_tool_start(name, args)
+            result = self.executor.execute(name, args, self._confirm_callback)
+            outcome = result.output if result.status == "ok" else result.error
+            log.info("工具 %s 结果 status=%s，输出长度=%d", name, result.status, len(outcome))
+            self.on_tool_end(name, outcome, result.status)
+
+            # T-17：工具调用后增量更新工作记忆
+            self.working_memory.update(name, args, result)
+            # 同步 todo 列表到工作记忆（authoritative source 在 state）
+            self.working_memory.todo_items = list(self.state.todo_items)
+            self._refresh_project_memory_if_needed(name, args, result)
+
+            self.messages.append(result.to_tool_message(tc["id"]))
+
     def run(self, user_input: str) -> str:
         """执行一轮用户请求，返回最终助手回复文本。"""
-        import json
-
         log.info("用户输入: %s", user_input[:120])
         self.messages.append({"role": "user", "content": user_input})
         self.working_memory.current_goal = user_input  # T-17：记录当前目标
@@ -84,13 +146,7 @@ class AgentLoop:
         while self.state.step_count < self.config.max_steps:
             step = self.state.step_count + 1
 
-            # T-20：检查是否需要压缩
-            if should_compress(self.messages, self.config):
-                log.info("触发自动压缩，当前消息数=%d", len(self.messages))
-                self.messages, self.working_memory = compress(
-                    self.messages, self.working_memory, self.llm
-                )
-                log.info("压缩完成，新消息数=%d", len(self.messages))
+            self._check_and_compress()
 
             # 每轮重建 system message（含最新工作记忆）
             sys_msg = self._build_system_message()
@@ -109,44 +165,7 @@ class AgentLoop:
                 return text
 
             log.debug("step=%d 工具调用数=%d", step, len(tool_calls))
-            for tc in tool_calls:
-                try:
-                    name = tc["function"]["name"]
-                    try:
-                        args = json.loads(tc["function"]["arguments"])
-                    except json.JSONDecodeError:
-                        args = {}
-                except (KeyError, TypeError) as e:
-                    tc_id = tc.get("id", "tool_error") if isinstance(tc, dict) else "tool_error"
-                    log.warning("tool_call 结构缺失字段: %s，tc=%s", e, str(tc)[:200])
-                    err_result = ToolResult(status="error", output="", error=f"tool_call 结构无效: {e}")
-                    self.messages.append(err_result.to_tool_message(tc_id))
-                    continue
-
-                log.info("调用工具 %s，参数=%s", name, str(args)[:200])
-                self.on_tool_start(name, args)
-                result = self.executor.execute(name, args, self._confirm_callback)
-                outcome = result.output if result.status == "ok" else result.error
-                log.info("工具 %s 结果 status=%s，输出长度=%d", name, result.status, len(outcome))
-                self.on_tool_end(name, outcome, result.status)
-
-                # T-17：工具调用后增量更新工作记忆
-                self.working_memory.update(name, args, result)
-                # 同步 todo 列表到工作记忆（authoritative source 在 state）
-                self.working_memory.todo_items = list(self.state.todo_items)
-                # T-21：write_file 写入 project_memory.md 后立即刷新缓存
-                if name == "write_file" and result.status == "ok":
-                    if str(args.get("path", "")).endswith("project_memory.md"):
-                        from pathlib import Path as _Path
-                        _pm = _Path("project_memory.md")
-                        if _pm.exists():
-                            try:
-                                self.project_memory = _pm.read_text(encoding="utf-8")
-                                log.info("已重新加载项目记忆 %d 字符", len(self.project_memory))
-                            except OSError as e:
-                                log.warning("重新加载项目记忆失败: %s", e)
-
-                self.messages.append(result.to_tool_message(tc["id"]))
+            self._execute_tool_calls(tool_calls)
 
         log.warning("达到最大步骤数 %d，强制终止", self.config.max_steps)
         return "[已达到最大步骤数，任务中止]"

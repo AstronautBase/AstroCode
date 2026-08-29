@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 
 from agent.core.config import Config
 from agent.memory.working_memory import WorkingMemory
 
 # 压缩时保留最近 N 条消息不动
-RECENT_KEEP = 10
+RECENT_KEEP: int = 10
+_TARGET_RATIO: float = 0.5      # 压缩后/压缩前大小的目标比例
+_COMPRESSION_RATIO: float = 0.4 # 截断后目标比例
+_MIN_SUMMARY_TOKENS: int = 50   # 摘要最少 token 数
+_MAX_SUMMARY_CHARS: int = 500   # 摘要字符上限
 
 
 def estimate_tokens(messages: list[dict]) -> int:
@@ -48,7 +53,7 @@ def compress(
                 "- 已完成的任务和操作结果\n"
                 "- 关键决策和代码改动\n"
                 "- 遇到的错误及其处理方式\n"
-                "摘要应简洁，不超过 500 字。"
+                f"摘要应简洁，不超过 {_MAX_SUMMARY_CHARS} 字。"
             ),
         },
         *old_messages,
@@ -66,11 +71,11 @@ def compress(
         "content": f"[压缩摘要]\n{summary}",
     }
     new_msgs = [summary_message] + recent_messages
-    if estimate_tokens(new_msgs) > original_tokens * 0.5:
-        # 计算允许摘要占用的最大字符数（目标：压缩后总量 ≤ 原来 40%）
-        target_tokens = int(original_tokens * 0.4)
+    if estimate_tokens(new_msgs) > original_tokens * _TARGET_RATIO:
+        # 计算允许摘要占用的最大字符数（目标：压缩后总量 ≤ 原来 _COMPRESSION_RATIO）
+        target_tokens = int(original_tokens * _COMPRESSION_RATIO)
         recent_tokens = estimate_tokens(recent_messages)
-        max_summary_tokens = max(50, target_tokens - recent_tokens)
+        max_summary_tokens = max(_MIN_SUMMARY_TOKENS, target_tokens - recent_tokens)
         max_summary_chars = max_summary_tokens * 3
         summary = summary[:max_summary_chars] + "…（摘要已截断）"
         summary_message = {
@@ -80,7 +85,6 @@ def compress(
         new_msgs = [summary_message] + recent_messages
 
     # 更新工作记忆（保留已有字段，只更新 full_summary）
-    import dataclasses
     updated_wm = dataclasses.replace(working_memory, full_summary=summary)
 
     return new_msgs, updated_wm

@@ -23,6 +23,20 @@ SCHEMA = {
 }
 
 
+def _search_file(fp: Path, compiled: re.Pattern) -> list[str]:
+    """在单个文件中搜索，返回匹配行列表；读取失败只记录日志，不混入结果。"""
+    try:
+        text = fp.read_text(encoding="utf-8", errors="replace")
+        return [
+            f"{fp}:{lineno}:{line}"
+            for lineno, line in enumerate(text.splitlines(), 1)
+            if compiled.search(line)
+        ]
+    except Exception as e:
+        log.warning("读取文件 %s 失败：%s", fp, e)
+        return []
+
+
 def handler(pattern: str, path: str, flags: str = "") -> ToolResult:
     try:
         re_flags = 0
@@ -37,8 +51,6 @@ def handler(pattern: str, path: str, flags: str = "") -> ToolResult:
         if not p.is_relative_to(cwd):
             return ToolResult(status="error", output="", error="拒绝访问项目目录外的路径")
 
-        results = []
-
         if p.is_file():
             files = [p]
         elif p.is_dir():
@@ -46,15 +58,7 @@ def handler(pattern: str, path: str, flags: str = "") -> ToolResult:
         else:
             return ToolResult(status="error", output="", error=f"路径不存在：{path}")
 
-        for fp in files:
-            try:
-                text = fp.read_text(encoding="utf-8", errors="replace")
-                for lineno, line in enumerate(text.splitlines(), 1):
-                    if compiled.search(line):
-                        results.append(f"{fp}:{lineno}:{line}")
-            except Exception as e:
-                log.warning("读取文件 %s 失败：%s", fp, e)
-                results.append(f"{fp}:0:[读取失败: {e}]")
+        results = [line for fp in files for line in _search_file(fp, compiled)]
 
         if not results:
             return ToolResult(status="ok", output=f"无匹配结果：{pattern}")
