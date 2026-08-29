@@ -28,7 +28,7 @@ from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.dimension import Dimension as D
 from prompt_toolkit.layout.margins import ScrollbarMargin
 from prompt_toolkit.styles import Style
-from prompt_toolkit.widgets import Frame, TextArea
+from prompt_toolkit.widgets import TextArea
 from rich.console import Console as RichConsole
 from rich.text import Text
 
@@ -51,14 +51,14 @@ log = get_logger(__name__)
 # ──────────────────────────────────────────────────────────────────────────────
 
 _ASTRO_ROWS = [
-    "▄▀▀▄  ▄▀▀▀  ▀██▀  █▀▀▄  ▄▀▀▄",
+    "▄▀▀▄  ▄▀▀▀  ▀██▀  █▀▀▄  ▄▀▀▄ ",
     "█▀▀█  ▀▀▀▄   ██   █▀▀▀  █  █ ",
-    "█  █  ▄▄▄▀   ██   █  █  ▀▀▀▀ ",
+    "█  █  ▄▄▄▀   ██   █  █  ▀▄▄▀ ",
 ]
 _CODE_ROWS = [
     " ▄▀▀▀  ▄▀▀▄  █▀▀▄  █▀▀▀",
     " █     █  █  █  █  █▀▀▀",
-    " ▀▀▀▀  ▀▀▀▀  ▀▀▀▀  ▀▀▀▀",
+    " ▀▄▄▄  ▀▄▄▀  █▄▄▀  █▄▄▄",
 ]
 
 
@@ -100,10 +100,14 @@ _APP_STYLE = Style.from_dict({
     "output":               "bg:#0d1117 fg:#c9d1d9",
     "separator":            "fg:#30363d",
     "statusbar":            "bg:#161b22 fg:#8b949e",
-    "statusbar.mode":       "bg:#1f6feb fg:#ffffff bold",
+    "statusbar.mode":       "bg:#ansibrightcyan fg:#ffffff bold",
     "prompt":               "fg:#58a6ff bold",
-    "frame.border":         "fg:#58a6ff bg:#0d1117",
     "hint":                 "fg:#484f58",
+    # intro 输入面板
+    "accent-bar":           "bg:ansibrightcyan",           # 左侧细竖线，与 ASTRO logo 同色
+    "input-bg":             "bg:#161b22 fg:#c9d1d9",       # 面板底色（比主背景略亮）
+    "input-info":           "bg:#161b22 fg:#484f58",       # 面板内模型信息行
+    "intro-mode":           "fg:ansibrightcyan bold",      # intro 面板内模式文字，与 ASTRO logo 同色
     "scrollbar.background": "bg:#161b22",
     "scrollbar.button":     "bg:#30363d",
 })
@@ -113,8 +117,8 @@ _APP_STYLE = Style.from_dict({
 # Intro 屏内容生成（Logo + 提示，Rich 居中输出）
 # ──────────────────────────────────────────────────────────────────────────────
 
-def _make_intro_content(config: Config) -> str:
-    """生成 intro 界面 ANSI 字符串（Logo + 模型信息 + 快捷键提示）。"""
+def _make_intro_content(_config: Config) -> str:
+    """生成 intro 界面 ANSI 字符串（仅 Logo + 副标题）。"""
     width = shutil.get_terminal_size((80, 24)).columns
     buf = StringIO()
     cap = RichConsole(file=buf, force_terminal=True, width=width)
@@ -126,17 +130,6 @@ def _make_intro_content(config: Config) -> str:
         cap.print(line, justify="center")
     cap.print()
     cap.print("[dim]AI Coding Agent · v0.1[/dim]", justify="center")
-    cap.print(
-        f"[dim]Model:[/dim] [bright_cyan]{config.model}[/bright_cyan]  "
-        f"[dim]{Path.cwd()}[/dim]",
-        justify="center",
-    )
-    cap.print()
-    cap.print(
-        "[dim]Enter 提交  ·  Shift+Tab 切换模式  ·  Ctrl+D 退出[/dim]",
-        justify="center",
-    )
-    cap.print()
     return buf.getvalue()
 
 
@@ -195,13 +188,14 @@ class AstroApp:
             get_cursor_position=self._snapshot_cursor,
         )
 
-        # ── 两个输入框：intro 居中框 / chat 底部栏 ────────
-        # intro 页：居中矩形框内的输入
+        # ── 两个输入框：intro 左竖线面板 / chat 底部栏 ───
+        # intro 页：左竖线面板内的输入（multiline=True 使长文本自动换行并撑高面板）
         self._intro_input = TextArea(
-            height=1,
-            multiline=False,
+            height=D(min=1),
+            multiline=True,
+            wrap_lines=True,
             prompt=[("class:prompt", "> ")],
-            style="class:bg",
+            style="class:input-bg",
         )
         # chat 页：底部固定输入栏
         self._chat_input = TextArea(
@@ -219,11 +213,33 @@ class AstroApp:
         # ── 布局过滤器 ────────────────────────────────────
         is_intro = Condition(lambda: self._is_intro)
 
+        # intro 输入面板：
+        #   - width=D(preferred=68) 固定宽度，切换 Mode 时面板不扩宽
+        #   - 左侧 1char 蓝竖线
+        #   - 上下 1行内边距；输入行可随文本换行而纵向扩展
+        _intro_panel = VSplit([
+            Window(width=1, style="class:accent-bar"),   # 左细蓝竖线（1char）
+            HSplit([
+                Window(height=1, style="class:input-bg"),   # 上内边距
+                VSplit([
+                    Window(width=2, style="class:input-bg"),   # 左内间距
+                    self._intro_input,
+                    Window(width=1, style="class:input-bg"),   # 右内间距
+                ]),
+                Window(
+                    height=1,
+                    content=FormattedTextControl(self._get_intro_info_text),
+                    style="class:input-bg",
+                ),
+                Window(height=1, style="class:input-bg"),   # 下内边距
+            ], style="class:input-bg"),
+        ], style="class:input-bg", width=D(min=48, preferred=68, max=80))
+
         # ── Application ──────────────────────────────────
         self._pt_app = Application(
             layout=Layout(
                 HSplit([
-                    # ===== Intro 界面：居中 Logo + 矩形输入框 =====
+                    # ===== Intro 界面：Logo + 左竖线输入面板（居中，随输入高度自适应）=====
                     ConditionalContainer(
                         content=HSplit([
                             Window(height=D(weight=1), style="class:bg"),
@@ -236,23 +252,12 @@ class AstroApp:
                                 wrap_lines=False,
                             ),
                             Window(height=1, style="class:bg"),
-                            # 居中矩形输入框
+                            # 居中输入面板（面板 width 固定，spacer 弹性吸收剩余空间）
                             VSplit([
                                 Window(style="class:bg"),
-                                Frame(
-                                    body=self._intro_input,
-                                    title="",
-                                    style="class:bg",
-                                    width=D(min=40, max=64),
-                                ),
+                                _intro_panel,
                                 Window(style="class:bg"),
                             ]),
-                            Window(
-                                height=1,
-                                content=FormattedTextControl(
-                                    lambda: [("class:hint", "  Enter 提交  ·  Shift+Tab 切换模式  ·  Ctrl+D 退出")]
-                                ),
-                            ),
                             Window(height=D(weight=2), style="class:bg"),
                         ]),
                         filter=is_intro,
@@ -272,24 +277,31 @@ class AstroApp:
                         content=Window(height=1, char="─", style="class:separator"),
                         filter=~is_intro,
                     ),
-                    # 底部输入栏（对话界面专用）
+                    # 底部输入栏（对话界面专用）：上下各 1 行间隙
                     ConditionalContainer(
-                        content=VSplit([
-                            Window(
-                                width=2,
-                                content=FormattedTextControl(
-                                    lambda: [("class:prompt", "> ")]
+                        content=HSplit([
+                            Window(height=1, style="class:bg"),
+                            VSplit([
+                                Window(
+                                    width=2,
+                                    content=FormattedTextControl(
+                                        lambda: [("class:prompt", "> ")]
+                                    ),
                                 ),
-                            ),
-                            self._chat_input,
+                                self._chat_input,
+                            ]),
+                            Window(height=1, style="class:bg"),
                         ]),
                         filter=~is_intro,
                     ),
-                    # 状态栏（始终显示）
-                    Window(
-                        height=1,
-                        content=FormattedTextControl(self._get_status_text),
-                        style="class:statusbar",
+                    # 状态栏（仅对话界面显示）
+                    ConditionalContainer(
+                        content=Window(
+                            height=1,
+                            content=FormattedTextControl(self._get_status_text),
+                            style="class:statusbar",
+                        ),
+                        filter=~is_intro,
                     ),
                 ]),
                 focused_element=self._intro_input,
@@ -330,6 +342,19 @@ class AstroApp:
     def _emit_rich(self, fn: Callable[[RichConsole], None]) -> None:
         """将 Rich 渲染结果转为 ANSI 字符串后发送到输出区。"""
         self.append_output(_rich_to_ansi(fn))
+
+    # ── intro 面板信息行 ──────────────────────────────────────────────────────
+
+    def _get_intro_info_text(self) -> list:
+        """intro 输入面板底部：模式（纯色文字，无底色）+ 模型名 + 当前目录。
+        mode 固定 4 字符宽（左对齐补空格），避免切换 mode 时面板宽度抖动。
+        """
+        mode = f"{self._state.mode.value.upper():<4}"   # 固定 4 char，防宽度变化
+        cwd = Path.cwd().name
+        return [
+            ("class:intro-mode", f"  {mode}"),
+            ("class:input-info", f"  ·  {self._config.model}  ·  {cwd}"),
+        ]
 
     # ── 状态栏 ────────────────────────────────────────────────────────────────
 
