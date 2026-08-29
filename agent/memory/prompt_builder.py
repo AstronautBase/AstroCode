@@ -1,10 +1,15 @@
-"""System Prompt 组装器：按序拼接角色定义、L3 记忆、模式说明、L2 摘要。"""
+"""System Prompt 组装器：按序拼接角色定义、L3 记忆、模式说明、L2 摘要、Skill 索引。"""
 
 from __future__ import annotations
+
+from typing import TYPE_CHECKING
 
 from agent.core.logger import get_logger
 from agent.core.state import AgentState
 from agent.memory.working_memory import WorkingMemory
+
+if TYPE_CHECKING:
+    from agent.skills.registry import SkillRegistry
 
 log = get_logger(__name__)
 
@@ -27,6 +32,7 @@ class SystemPromptBuilder:
         working_memory: WorkingMemory,
         project_memory: str = "",
         context_window: int = 0,
+        skill_registry: "SkillRegistry | None" = None,
     ) -> str:
         """
         按序组装 system prompt：
@@ -50,6 +56,9 @@ class SystemPromptBuilder:
         wm_section = working_memory.to_system_prompt_section()
         if wm_section:
             parts.append(f"\n{wm_section}")
+
+        if skill_registry is not None and skill_registry.list_names():
+            parts.append(f"\n{skill_registry.to_index_prompt()}")
 
         result = "\n".join(parts)
 

@@ -100,7 +100,7 @@ _APP_STYLE = Style.from_dict({
     "output":               "bg:#0d1117 fg:#c9d1d9",
     "separator":            "fg:#30363d",
     "statusbar":            "bg:#161b22 fg:#8b949e",
-    "statusbar.mode":       "bg:#ansibrightcyan fg:#ffffff bold",
+    "statusbar.mode":       "bg:ansibrightcyan fg:#0d1117 bold",
     "prompt":               "fg:#58a6ff bold",
     "hint":                 "fg:#484f58",
     # intro 输入面板
@@ -680,12 +680,22 @@ def _sync_session_state(session, state: AgentState, loop: AgentLoop) -> None:
     session.todo_items = state.todo_items
 
 
-def _build_registry(state: AgentState):
+def _build_registry(state: AgentState, config: "Config | None" = None):
+    """
+    构建工具注册表和 Skill 注册表。
+    config 非 None 时注册 dispatch_subagent 工具（需要 LLMClient）。
+    返回 (ToolRegistry, SkillRegistry)。
+    """
+    from agent.skills.loader import SkillLoader
+    from agent.skills.registry import SkillRegistry
+    from agent.tools.load_skill import make_handler as make_load_skill_handler
+    from agent.tools.load_skill import SCHEMA as load_skill_schema
     from agent.tools.registry import ToolRegistry
     from agent.tools import (
         bash, edit_file, glob_tool, grep_tool,
         list_dir, read_file, todo_write, write_file,
     )
+
     registry = ToolRegistry()
     registry.register("read_file",  read_file.handler,  read_file.SCHEMA)
     registry.register("write_file", write_file.handler, write_file.SCHEMA)
@@ -699,7 +709,58 @@ def _build_registry(state: AgentState):
         todo_write.make_handler(state),
         todo_write.SCHEMA,
     )
-    return registry
+
+    # Skill 注册表
+    skill_loader = SkillLoader()
+    skill_index = skill_loader.load_index(Path.cwd())
+    skill_registry = SkillRegistry(skill_index, skill_loader)
+
+    # load_skill 工具
+    registry.register("load_skill", make_load_skill_handler(skill_registry), load_skill_schema)
+
+    # dispatch_subagent 工具（需要 config 来创建 LLMClient）
+    if config is not None:
+        from agent.llm.client import LLMClient
+        from agent.tools.dispatch_subagent import make_handler as make_dispatch_handler
+        from agent.tools.dispatch_subagent import SCHEMA as dispatch_schema
+        llm_client = LLMClient(config)
+        subagent_callbacks = _make_subagent_callbacks()
+        dispatch_handler = make_dispatch_handler(
+            llm_client=llm_client,
+            registry=registry,
+            config=config,
+            current_depth=0,
+            on_subagent_output=subagent_callbacks["on_token"],
+        )
+        registry.register("dispatch_subagent", dispatch_handler, dispatch_schema)
+
+    return registry, skill_registry
+
+
+def _make_subagent_callbacks() -> dict:
+    """
+    构建 subagent 的 TUI 渲染回调。
+    token 输出前缀 "  │ "（dim 效果用 ANSI 转义实现）。
+    """
+    PREFIX = "  │ "
+    # state_box[0] = True 表示下一个 segment 需要先打印前缀
+    state_box = [True]
+
+    def on_subagent_token(token: str) -> None:
+        # 处理 token 中包含换行的情况
+        segments = token.split("\n")
+        for i, segment in enumerate(segments):
+            if i > 0:
+                # 遇到换行，打印换行并标记下一段需要前缀
+                print(flush=True)
+                state_box[0] = True
+            if segment:
+                if state_box[0]:
+                    print(PREFIX, end="", flush=True)
+                    state_box[0] = False
+                print(segment, end="", flush=True)
+
+    return {"on_token": on_subagent_token}
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -726,14 +787,16 @@ def run() -> None:
         f"sess_{datetime.now().strftime('%Y%m%d')}_{uuid.uuid4().hex[:6]}"
     )
     renderer = Renderer()
+    registry, skill_registry = _build_registry(state, config)
     loop = AgentLoop(
         config=config,
         state=state,
-        registry=_build_registry(state),
+        registry=registry,
         on_token=renderer.on_token,
         on_tool_start=renderer.on_tool_start,
         on_tool_end=renderer.on_tool_end,
         confirm_callback=None,   # 由 AstroApp 创建后注入
+        skill_registry=skill_registry,
     )
 
     # 加载 L3 项目记忆
@@ -748,7 +811,7 @@ def run() -> None:
     from agent.memory.session import Session, SessionStore
     store = SessionStore()
     session = Session(id=state.session_id, mode=state.mode.value)
-    router = CommandRouter(state, loop, renderer, store=store)
+    router = CommandRouter(state, loop, renderer, store=store, skill_registry=skill_registry)
 
     app = AstroApp(config, state, loop, router, renderer, store, session)
     renderer.set_app(app)

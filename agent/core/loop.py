@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Callable
 
+from typing import TYPE_CHECKING
+
 from agent.core.config import Config
 from agent.core.logger import get_logger
 from agent.core.state import AgentState, Mode
@@ -15,6 +17,9 @@ from agent.memory.prompt_builder import SystemPromptBuilder
 from agent.memory.working_memory import WorkingMemory
 from agent.tools.executor import ToolExecutor, ToolResult
 from agent.tools.registry import ToolRegistry
+
+if TYPE_CHECKING:
+    from agent.skills.registry import SkillRegistry
 
 log = get_logger(__name__)
 
@@ -33,6 +38,7 @@ class AgentLoop:
         on_tool_start: Callable[[str, dict], None] | None = None,
         on_tool_end: Callable[[str, str, str], None] | None = None,
         confirm_callback: Callable[[str], str] | None = None,
+        skill_registry: "SkillRegistry | None" = None,
     ):
         self.config = config
         self.state = state
@@ -42,6 +48,7 @@ class AgentLoop:
         self.working_memory = WorkingMemory()
         self.messages: list[dict] = []
         self.project_memory: str = ""
+        self.skill_registry = skill_registry
         # 回调：供 TUI 层接收流式事件
         self.on_token = on_token or (lambda t: None)
         self.on_tool_start = on_tool_start or (lambda n, a: None)
@@ -54,6 +61,7 @@ class AgentLoop:
         content = SystemPromptBuilder.build(
             self.state, self.working_memory, self.project_memory,
             context_window=self.config.context_window,
+            skill_registry=self.skill_registry,
         )
         return {"role": "system", "content": content} if content else None
 

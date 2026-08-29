@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from agent.core.logger import get_logger
 from agent.core.state import AgentState, Mode
+
+if TYPE_CHECKING:
+    from agent.skills.registry import SkillRegistry
 
 log = get_logger(__name__)
 
@@ -19,11 +24,19 @@ COMMANDS = {
 
 
 class CommandRouter:
-    def __init__(self, state: AgentState, loop, renderer, store=None):
+    def __init__(
+        self,
+        state: AgentState,
+        loop,
+        renderer,
+        store=None,
+        skill_registry: "SkillRegistry | None" = None,
+    ):
         self.state = state
         self.loop = loop
         self.renderer = renderer
         self.store = store
+        self._skill_registry = skill_registry
 
     def is_command(self, text: str) -> bool:
         return text.strip().startswith("/")
@@ -52,8 +65,26 @@ class CommandRouter:
             getattr(self, method_name)(args)
             return True
 
+        # 检查是否为 skill 名称（去掉前导 /）
+        skill_name = cmd[1:]  # 去掉 "/"
+        if self._skill_registry is not None and skill_name in self._skill_registry.list_names():
+            self._cmd_skill(skill_name, args)
+            return True
+
         self.renderer.print_error(f"未知命令 '{cmd}'。可用命令：{', '.join(COMMANDS.keys())}")
         return True
+
+    def _cmd_skill(self, name: str, extra_text: str) -> None:
+        """加载 skill 内容并注入对话历史；extra_text 非空时作为额外 user 消息追加。"""
+        try:
+            content = self._skill_registry.get_content(name)
+        except KeyError:
+            self.renderer.print_error(f"加载 skill '{name}' 失败")
+            return
+        self.loop.messages.append({"role": "user", "content": content})
+        self.renderer.print_status(f"已加载 skill: {name}")
+        if extra_text.strip():
+            self.loop.messages.append({"role": "user", "content": extra_text.strip()})
 
     def _cmd_mode(self, args: str) -> None:
         if not args:
