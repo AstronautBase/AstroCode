@@ -48,18 +48,31 @@ def make_handler(
     registry: object,
     config: object,
     current_depth: int = 0,
-    on_subagent_output: Callable[[str], None] | None = None,
+    on_subagent_token: Callable[[str], None] | None = None,
+    on_subagent_tool_start: Callable[[str, dict], None] | None = None,
+    on_subagent_tool_end: Callable[[str, str, str], None] | None = None,
 ) -> Callable:
     """
     工厂函数：返回绑定了上下文的 dispatch_subagent handler 闭包。
 
     参数：
-        llm_client      - 父 agent 的 LLMClient
-        registry        - 父 agent 的 ToolRegistry
-        config          - 父 agent 的 Config
-        current_depth   - 当前嵌套深度（顶层传 0）
-        on_subagent_output - 子 agent 输出回调（TUI 层用于加前缀渲染）
+        llm_client            - 父 agent 的 LLMClient
+        registry              - 父 agent 的 ToolRegistry
+        config                - 父 agent 的 Config
+        current_depth         - 当前嵌套深度（顶层传 0）
+        on_subagent_token     - 子 agent token 流回调（TUI 加前缀）
+        on_subagent_tool_start- 子 agent 工具调用开始回调
+        on_subagent_tool_end  - 子 agent 工具调用结束回调
     """
+
+    def _noop_token(t: str) -> None:
+        pass
+
+    def _noop_tool_start(n: str, a: dict) -> None:
+        pass
+
+    def _noop_tool_end(n: str, r: str, s: str) -> None:
+        pass
 
     def handler(
         goal: str,
@@ -80,18 +93,6 @@ def make_handler(
 
         from agent.subagent.runner import SubagentRunner
 
-        # 构建带缩进前缀的回调
-        def _noop_token(t: str) -> None:
-            pass
-
-        def _noop_tool_start(n: str, a: dict) -> None:
-            pass
-
-        def _noop_tool_end(n: str, r: str, s: str) -> None:
-            pass
-
-        on_token = on_subagent_output or _noop_token
-
         runner = SubagentRunner(
             llm_client=llm_client,
             registry=registry,
@@ -99,9 +100,9 @@ def make_handler(
             system_prompt=system_prompt,
             max_steps=max_steps,
             depth=current_depth + 1,
-            on_token=on_token,
-            on_tool_start=_noop_tool_start,
-            on_tool_end=_noop_tool_end,
+            on_token=on_subagent_token or _noop_token,
+            on_tool_start=on_subagent_tool_start or _noop_tool_start,
+            on_tool_end=on_subagent_tool_end or _noop_tool_end,
         )
 
         try:

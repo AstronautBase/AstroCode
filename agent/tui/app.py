@@ -684,10 +684,10 @@ def _sync_session_state(session, state: AgentState, loop: AgentLoop) -> None:
     session.todo_items = state.todo_items
 
 
-def _build_registry(state: AgentState, config: "Config | None" = None):
+def _build_registry(state: AgentState, config: "Config | None" = None, renderer: "Renderer | None" = None):
     """
     构建工具注册表和 Skill 注册表。
-    config 非 None 时注册 dispatch_subagent 工具（需要 LLMClient）。
+    config 和 renderer 均非 None 时注册 dispatch_subagent 工具。
     返回 (ToolRegistry, SkillRegistry)。
     """
     from agent.skills.loader import SkillLoader
@@ -723,48 +723,69 @@ def _build_registry(state: AgentState, config: "Config | None" = None):
     registry.register("load_skill", make_load_skill_handler(skill_registry), load_skill_schema)
 
     # dispatch_subagent 工具（需要 config 来创建 LLMClient）
-    if config is not None:
+    if config is not None and renderer is not None:
         from agent.llm.client import LLMClient
         from agent.tools.dispatch_subagent import make_handler as make_dispatch_handler
         from agent.tools.dispatch_subagent import SCHEMA as dispatch_schema
         llm_client = LLMClient(config)
-        subagent_callbacks = _make_subagent_callbacks()
+        cbs = _make_subagent_callbacks(renderer)
         dispatch_handler = make_dispatch_handler(
             llm_client=llm_client,
             registry=registry,
             config=config,
             current_depth=0,
-            on_subagent_output=subagent_callbacks["on_token"],
+            on_subagent_token=cbs["on_token"],
+            on_subagent_tool_start=cbs["on_tool_start"],
+            on_subagent_tool_end=cbs["on_tool_end"],
         )
         registry.register("dispatch_subagent", dispatch_handler, dispatch_schema)
 
     return registry, skill_registry
 
 
-def _make_subagent_callbacks() -> dict:
+def _make_subagent_callbacks(renderer: "Renderer") -> dict:
     """
-    构建 subagent 的 TUI 渲染回调。
-    token 输出前缀 "  │ "（dim 效果用 ANSI 转义实现）。
+    构建 subagent 的 TUI 渲染回调，所有输出经由 renderer._emit() 写入 TUI 缓冲区。
+    token 输出加 "  │ " 前缀，工具调用折叠头同样加前缀。
     """
+    from agent.tui.renderer import _preview_args
     PREFIX = "  │ "
-    # state_box[0] = True 表示下一个 segment 需要先打印前缀
-    state_box = [True]
+    at_line_start = [True]  # 可变单元格：True = 下一段输出需先打印前缀
 
     def on_subagent_token(token: str) -> None:
-        # 处理 token 中包含换行的情况
-        segments = token.split("\n")
-        for i, segment in enumerate(segments):
+        if not token:
+            return
+        output: list[str] = []
+        for i, segment in enumerate(token.split("\n")):
             if i > 0:
-                # 遇到换行，打印换行并标记下一段需要前缀
-                print(flush=True)
-                state_box[0] = True
+                output.append("\n")
+                at_line_start[0] = True
             if segment:
-                if state_box[0]:
-                    print(PREFIX, end="", flush=True)
-                    state_box[0] = False
-                print(segment, end="", flush=True)
+                if at_line_start[0]:
+                    output.append(PREFIX)
+                    at_line_start[0] = False
+                output.append(segment)
+        if output:
+            renderer._emit("".join(output))
 
-    return {"on_token": on_subagent_token}
+    def on_subagent_tool_start(tool_name: str, args: dict) -> None:
+        preview = _preview_args(args)
+        renderer._emit_rich(
+            lambda c: c.print(
+                f"{PREFIX}[bold cyan]▶ {tool_name}[/bold cyan][dim]({preview})[/dim]"
+            )
+        )
+
+    def on_subagent_tool_end(tool_name: str, result: str, status: str = "ok") -> None:  # noqa: ARG001
+        icon = "[green]✓[/green]" if status == "ok" else "[red]✗[/red]"
+        _icon = icon  # 捕获到闭包，避免 lambda 晚绑定
+        renderer._emit_rich(lambda c: c.print(f"{PREFIX}  {_icon}"))
+
+    return {
+        "on_token": on_subagent_token,
+        "on_tool_start": on_subagent_tool_start,
+        "on_tool_end": on_subagent_tool_end,
+    }
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -791,7 +812,7 @@ def run() -> None:
         f"sess_{datetime.now().strftime('%Y%m%d')}_{uuid.uuid4().hex[:6]}"
     )
     renderer = Renderer()
-    registry, skill_registry = _build_registry(state, config)
+    registry, skill_registry = _build_registry(state, config, renderer)
     loop = AgentLoop(
         config=config,
         state=state,
