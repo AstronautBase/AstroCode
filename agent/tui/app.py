@@ -485,8 +485,12 @@ class AstroApp:
         loop = asyncio.get_event_loop()
 
         if self._router.is_command(text):
-            await loop.run_in_executor(None, lambda: self._router.dispatch(text))
-            return
+            cmd_result = await loop.run_in_executor(None, lambda: self._router.dispatch(text))
+            if isinstance(cmd_result, str) and cmd_result:
+                # skill 命令：返回了要交给 LLM 的文本，fall through 继续执行
+                text = cmd_result
+            else:
+                return
 
         self._is_running = True
         self._pt_app.invalidate()

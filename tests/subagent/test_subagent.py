@@ -239,23 +239,24 @@ class TestCommandRouterSkill:
         router = CommandRouter(state, loop, renderer, skill_registry=skill_registry)
         return router, loop, renderer
 
-    def test_known_skill_command_injects_message(self, tmp_path):
-        """/commit 加载内置 skill，注入 user message。"""
+    def test_known_skill_command_returns_content(self, tmp_path):
+        """/commit 返回 skill 内容（str），由调用方传给 loop.run()，不预注入 messages。"""
         router, loop, renderer = self._make_router(tmp_path)
         result = router.dispatch("/commit")
-        assert result is True
-        assert any(
-            m["role"] == "user" and len(m["content"]) > 0
-            for m in loop.messages
-        )
+        assert isinstance(result, str) and len(result) > 0
+        # 无 extra_text 时不预注入 messages，由 loop.run() 负责追加
+        assert len(loop.messages) == 0
         renderer.print_status.assert_called()
 
     def test_known_skill_with_extra_text(self, tmp_path):
-        """'/commit 补充说明' 注入两条 user message。"""
+        """/commit 补充说明：skill 内容注入 messages，返回 extra_text。"""
         router, loop, renderer = self._make_router(tmp_path)
-        router.dispatch("/commit 补充说明")
-        assert len(loop.messages) == 2
-        assert loop.messages[1]["content"] == "补充说明"
+        result = router.dispatch("/commit 补充说明")
+        # skill 内容已注入 messages，extra_text 作为返回值
+        assert isinstance(result, str)
+        assert result == "补充说明"
+        assert len(loop.messages) == 1  # skill 内容已注入
+        assert loop.messages[0]["role"] == "user"
 
     def test_unknown_command_shows_error(self, tmp_path):
         """未知命令既不是内置命令也不是 skill，显示错误提示。"""

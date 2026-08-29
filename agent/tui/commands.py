@@ -51,10 +51,12 @@ class CommandRouter:
         "/exit": "_cmd_exit",
     }
 
-    def dispatch(self, text: str) -> bool:
+    def dispatch(self, text: str) -> bool | str:
         """
-        执行斜杠命令，返回 True 表示已处理（不应送给 LLM）。
-        返回 False 表示未识别（视为普通输入）。
+        执行斜杠命令。
+        - True  : 命令已处理，无需运行 agent loop
+        - False : 未识别，视为普通输入
+        - str   : skill 已加载，返回值应作为 user_input 传给 loop.run()
         """
         parts = text.strip().split(maxsplit=1)
         cmd = parts[0].lower()
@@ -68,23 +70,30 @@ class CommandRouter:
         # 检查是否为 skill 名称（去掉前导 /）
         skill_name = cmd[1:]  # 去掉 "/"
         if self._skill_registry is not None and skill_name in self._skill_registry.list_names():
-            self._cmd_skill(skill_name, args)
-            return True
+            result = self._cmd_skill(skill_name, args)
+            return result if result is not None else True
 
         self.renderer.print_error(f"未知命令 '{cmd}'。可用命令：{', '.join(COMMANDS.keys())}")
         return True
 
-    def _cmd_skill(self, name: str, extra_text: str) -> None:
-        """加载 skill 内容并注入对话历史；extra_text 非空时作为额外 user 消息追加。"""
+    def _cmd_skill(self, name: str, extra_text: str) -> str | None:
+        """
+        加载 skill 内容，返回应传给 loop.run() 的文本；加载失败返回 None。
+
+        - 无 extra_text：直接返回 skill 内容（loop.run 负责追加为 user message）
+        - 有 extra_text：先将 skill 内容注入 messages，再返回 extra_text
+        """
         try:
             content = self._skill_registry.get_content(name)
         except KeyError:
             self.renderer.print_error(f"加载 skill '{name}' 失败")
-            return
-        self.loop.messages.append({"role": "user", "content": content})
+            return None
         self.renderer.print_status(f"已加载 skill: {name}")
         if extra_text.strip():
-            self.loop.messages.append({"role": "user", "content": extra_text.strip()})
+            # skill 内容先注入，extra_text 作为后续 user message 触发执行
+            self.loop.messages.append({"role": "user", "content": content})
+            return extra_text.strip()
+        return content
 
     def _cmd_mode(self, args: str) -> None:
         if not args:
