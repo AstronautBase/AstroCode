@@ -2,59 +2,100 @@
 
 from __future__ import annotations
 
+import shutil
+from io import StringIO
+from typing import TYPE_CHECKING, Callable
+
 from rich.console import Console
-from rich.live import Live
-from rich.markdown import Markdown
 from rich.panel import Panel
 
-console = Console()
+if TYPE_CHECKING:
+    from agent.tui.app import AstroApp
 
 STATUS_ICONS = {"pending": "☐", "running": "⚙", "done": "✓", "failed": "✗"}
 
 
+def _get_width() -> int:
+    # 减去 3：1 为滚动条，2 为安全余量，避免 Rich 内容溢出输出窗口宽度
+    return max(40, shutil.get_terminal_size((80, 24)).columns - 3)
+
+
+def _rich_to_ansi(fn: Callable[[Console], None], width: int | None = None) -> str:
+    """将 Rich 渲染内容转为带 ANSI 转义码的字符串。"""
+    buf = StringIO()
+    cap = Console(file=buf, force_terminal=True, width=width or _get_width())
+    fn(cap)
+    return buf.getvalue()
+
+
+def _preview_args(args: dict) -> str:
+    import json
+    for v in args.values():
+        if isinstance(v, str):
+            s = v.replace("\n", "↵")
+            return s[:60] + ("…" if len(s) > 60 else "")
+    return json.dumps(args, ensure_ascii=False)[:60]
+
+
+def _truncate_result(result: str, max_lines: int = 20) -> str:
+    lines = result.splitlines()
+    if len(lines) > max_lines:
+        return "\n".join(lines[:max_lines]) + "\n…（仅展示前 20 行）"
+    return result
+
+
 class Renderer:
-    def __init__(self):
-        self._live: Live | None = None
-        self._buffer: str = ""
+    """TUI 渲染层：所有输出路由到 AstroApp.output_field，未设置时降级 print。"""
+
+    def __init__(self) -> None:
+        self._app: AstroApp | None = None
+
+    def set_app(self, app: AstroApp) -> None:
+        """绑定 AstroApp 实例，输出将写入其 output_field。"""
+        self._app = app
+
+    # ── 核心发射接口 ──────────────────────────────────────
+
+    def _emit(self, text: str) -> None:
+        """发送纯文本 / ANSI 字符串到输出区；app 未设置时降级 print。"""
+        if self._app:
+            self._app.append_output(text)
+        else:
+            print(text, end="", flush=True)
+
+    def _emit_rich(self, fn: Callable[[Console], None]) -> None:
+        """将 Rich 渲染内容转为 ANSI 字符串后发射。"""
+        self._emit(_rich_to_ansi(fn))
+
+    # ── AgentLoop 回调 ────────────────────────────────────
 
     def on_token(self, token: str) -> None:
-        """接收流式 token，追加到当前输出缓冲。"""
-        # T-15/T-23: 流式输出占位，非流式模式下不调用
-        print(token, end="", flush=True)
+        """接收流式 token，直接追加到输出缓冲。"""
+        self._emit(token)
 
     def on_tool_start(self, tool_name: str, args: dict) -> None:
-        """工具调用开始，渲染折叠头部。"""
-        import json
-        # 取第一个 str 类型值作为关键参数预览
-        key_param_preview: str = ""
-        for v in args.values():
-            if isinstance(v, str):
-                key_param_preview = v
-                break
-        if not key_param_preview:
-            key_param_preview = json.dumps(args, ensure_ascii=False)[:60]
-        console.print(f"[bold cyan]▶ {tool_name}[/bold cyan][dim]({key_param_preview})[/dim]")
+        """工具调用开始，渲染折叠头部行。"""
+        preview = _preview_args(args)
+        self._emit_rich(
+            lambda c: c.print(
+                f"[bold cyan]▶ {tool_name}[/bold cyan][dim]({preview})[/dim]"
+            )
+        )
 
     def on_tool_end(self, tool_name: str, result: str, status: str = "ok") -> None:
-        """工具调用结束，渲染状态符号和截断输出。"""
-        lines = result.splitlines() if result else []
-        truncated = False
-        if len(lines) > 20:
-            lines = lines[:20]
-            truncated = True
-        preview = "\n".join(lines)
-        if truncated:
-            preview += "\n...（展开查看全部）"
-        if status == "ok":
-            icon = "[green]✓[/green]"
-        else:
-            icon = "[red]✗[/red]"
-        console.print(Panel(f"{icon} {tool_name}\n{preview}", border_style="dim"))
+        """工具调用结束，渲染状态面板。"""
+        icon = "[green]✓[/green]" if status == "ok" else "[red]✗[/red]"
+        preview = _truncate_result(result)
+        self._emit_rich(
+            lambda c: c.print(
+                Panel(f"{icon} {tool_name}\n{preview}", border_style="dim")
+            )
+        )
+
+    # ── 计划渲染 ──────────────────────────────────────────
 
     def render_plan(self, plan) -> None:
         """渲染计划步骤列表（带状态图标）。接受 Plan 对象或 dict。"""
-        from rich.panel import Panel as RichPanel
-
         if isinstance(plan, dict):
             goal = plan.get("goal", "")
             steps = plan.get("steps", [])
@@ -70,10 +111,16 @@ class Renderer:
             lines.append(f"  {icon} {step.get('id', '?')}. {desc}")
 
         content = "\n".join(lines) if lines else "（无步骤）"
-        console.print(RichPanel(content, title=f"计划：{goal}", border_style="cyan"))
+        self._emit_rich(
+            lambda c: c.print(
+                Panel(content, title=f"计划：{goal}", border_style="cyan")
+            )
+        )
+
+    # ── 工具性消息 ────────────────────────────────────────
 
     def print_status(self, message: str) -> None:
-        console.print(f"[dim]{message}[/dim]")
+        self._emit_rich(lambda c: c.print(f"[dim]{message}[/dim]"))
 
     def print_error(self, message: str) -> None:
-        console.print(f"[bold red]错误：{message}[/bold red]")
+        self._emit_rich(lambda c: c.print(f"[bold red]错误：{message}[/bold red]"))

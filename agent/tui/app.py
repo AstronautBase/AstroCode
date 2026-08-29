@@ -1,29 +1,705 @@
-"""TUI 入口：prompt_toolkit PromptSession + 底部状态栏 + Shift+Tab 模式切换。"""
+"""TUI 入口：prompt_toolkit Application + asyncio + OpenCode 风格 intro/对话双态布局。"""
 
 from __future__ import annotations
 
+import asyncio
+import queue
+import re
+import shutil
 import uuid
 from datetime import datetime
+from io import StringIO
 from pathlib import Path
 from typing import Callable
+
+from prompt_toolkit import Application
+from prompt_toolkit.data_structures import Point
+from prompt_toolkit.filters import Condition, has_focus
+from prompt_toolkit.formatted_text import ANSI
+from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.layout import Layout
+from prompt_toolkit.layout.containers import (
+    ConditionalContainer,
+    HSplit,
+    VSplit,
+    Window,
+)
+from prompt_toolkit.layout.controls import FormattedTextControl
+from prompt_toolkit.layout.dimension import Dimension as D
+from prompt_toolkit.layout.margins import ScrollbarMargin
+from prompt_toolkit.styles import Style
+from prompt_toolkit.widgets import Frame, TextArea
+from rich.console import Console as RichConsole
+from rich.text import Text
+
+# 用于剥离 ANSI 转义码，精确计算渲染行数（避免 fragment_lines 越界崩溃）
+_ANSI_RE = re.compile(r"\x1b\[[^a-zA-Z]*[a-zA-Z]|\x1b[^[]")
+
+from prompt_toolkit.mouse_events import MouseEvent, MouseEventType
 
 from agent.core.config import Config
 from agent.core.logger import get_logger, setup_logging
 from agent.core.loop import AgentLoop, LLMError
 from agent.core.state import AgentState, Mode
 from agent.tui.commands import CommandRouter
-from agent.tui.renderer import Renderer
+from agent.tui.renderer import Renderer, _rich_to_ansi
 
+log = get_logger(__name__)
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Logo 字符画常量
+# ──────────────────────────────────────────────────────────────────────────────
+
+_ASTRO_ROWS = [
+    "▄▀▀▄  ▄▀▀▀  ▀██▀  █▀▀▄  ▄▀▀▄",
+    "█▀▀█  ▀▀▀▄   ██   █▀▀▀  █  █ ",
+    "█  █  ▄▄▄▀   ██   █  █  ▀▀▀▀ ",
+]
+_CODE_ROWS = [
+    " ▄▀▀▀  ▄▀▀▄  █▀▀▄  █▀▀▀",
+    " █     █  █  █  █  █▀▀▀",
+    " ▀▀▀▀  ▀▀▀▀  ▀▀▀▀  ▀▀▀▀",
+]
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 可滚动输出控制器（支持鼠标滚轮）
+# ──────────────────────────────────────────────────────────────────────────────
+
+class _ScrollableOutputControl(FormattedTextControl):
+    """
+    继承 FormattedTextControl，重写 mouse_handler 支持鼠标滚轮滚动。
+    滚动状态保存在 AstroApp._view_offset：0 = 底部（自动滚动），正数 = 向上偏移。
+    """
+
+    def __init__(self, app_ref: "AstroApp", **kwargs: object) -> None:
+        super().__init__(**kwargs)
+        self._app_ref = app_ref
+
+    def mouse_handler(self, mouse_event: MouseEvent) -> object:
+        app = self._app_ref
+        if mouse_event.event_type == MouseEventType.SCROLL_UP:
+            app._view_offset = min(
+                app._render_line_count, app._view_offset + 3
+            )
+            app._pt_app.invalidate()
+            return None  # 事件已处理
+        if mouse_event.event_type == MouseEventType.SCROLL_DOWN:
+            app._view_offset = max(0, app._view_offset - 3)
+            app._pt_app.invalidate()
+            return None
+        return super().mouse_handler(mouse_event)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 样式
+# ──────────────────────────────────────────────────────────────────────────────
+
+_APP_STYLE = Style.from_dict({
+    "bg":                   "bg:#0d1117 fg:#c9d1d9",
+    "output":               "bg:#0d1117 fg:#c9d1d9",
+    "separator":            "fg:#30363d",
+    "statusbar":            "bg:#161b22 fg:#8b949e",
+    "statusbar.mode":       "bg:#1f6feb fg:#ffffff bold",
+    "prompt":               "fg:#58a6ff bold",
+    "frame.border":         "fg:#58a6ff bg:#0d1117",
+    "hint":                 "fg:#484f58",
+    "scrollbar.background": "bg:#161b22",
+    "scrollbar.button":     "bg:#30363d",
+})
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Intro 屏内容生成（Logo + 提示，Rich 居中输出）
+# ──────────────────────────────────────────────────────────────────────────────
+
+def _make_intro_content(config: Config) -> str:
+    """生成 intro 界面 ANSI 字符串（Logo + 模型信息 + 快捷键提示）。"""
+    width = shutil.get_terminal_size((80, 24)).columns
+    buf = StringIO()
+    cap = RichConsole(file=buf, force_terminal=True, width=width)
+    cap.print()
+    for a_row, c_row in zip(_ASTRO_ROWS, _CODE_ROWS):
+        line = Text()
+        line.append(a_row, style="bold bright_cyan")
+        line.append(c_row, style="bold bright_yellow")
+        cap.print(line, justify="center")
+    cap.print()
+    cap.print("[dim]AI Coding Agent · v0.1[/dim]", justify="center")
+    cap.print(
+        f"[dim]Model:[/dim] [bright_cyan]{config.model}[/bright_cyan]  "
+        f"[dim]{Path.cwd()}[/dim]",
+        justify="center",
+    )
+    cap.print()
+    cap.print(
+        "[dim]Enter 提交  ·  Shift+Tab 切换模式  ·  Ctrl+D 退出[/dim]",
+        justify="center",
+    )
+    cap.print()
+    return buf.getvalue()
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# AstroApp
+# ──────────────────────────────────────────────────────────────────────────────
+
+class AstroApp:
+    """
+    OpenCode 风格双态 TUI：
+      - Intro 界面：全屏居中 Logo + 输入框（首次使用）
+      - 对话界面：上方可滚动输出（ANSI 渲染）+ 底部固定输入框
+    Agent 在 asyncio.run_in_executor 线程中运行，通过 call_soon_threadsafe 安全更新 UI。
+    """
+
+    def __init__(
+        self,
+        config: Config,
+        state: AgentState,
+        loop: AgentLoop,
+        router: CommandRouter,
+        renderer: Renderer,
+        store,
+        session,
+    ) -> None:
+        self._config = config
+        self._state = state
+        self._loop = loop
+        self._router = router
+        self._renderer = renderer
+        self._store = store
+        self._session = session
+
+        # ── 运行时状态 ────────────────────────────────────
+        self._output_content: str = ""
+        self._pt_loop: asyncio.AbstractEventLoop | None = None
+        self._awaiting_confirm = False
+        self._confirm_queue: queue.Queue[str] = queue.Queue()
+        self._is_running = False
+        self._named = False
+        self._is_intro = True   # 初始显示 intro 界面
+
+        # 滚动状态：0 = 底部（自动追尾），正数 = 向上偏移 N 行
+        self._view_offset: int = 0
+        # render 快照：text() 与 get_cursor_position() 使用同一内容，避免越界崩溃
+        self._render_line_count: int = 0
+
+        # 预生成 intro 内容（避免重复计算）
+        self._intro_ansi = _make_intro_content(config)
+
+        # ── 输出区控制器（快照模式 + 鼠标滚轮支持）────────
+        self._output_ctrl = _ScrollableOutputControl(
+            app_ref=self,
+            text=self._snapshot_text,
+            focusable=False,
+            get_cursor_position=self._snapshot_cursor,
+        )
+
+        # ── 两个输入框：intro 居中框 / chat 底部栏 ────────
+        # intro 页：居中矩形框内的输入
+        self._intro_input = TextArea(
+            height=1,
+            multiline=False,
+            prompt=[("class:prompt", "> ")],
+            style="class:bg",
+        )
+        # chat 页：底部固定输入栏
+        self._chat_input = TextArea(
+            height=1,
+            multiline=True,
+            wrap_lines=True,
+            style="class:bg",
+        )
+        # 向外暴露当前活跃输入框（兼容旧引用）
+        self.input_field = self._chat_input
+
+        # 键绑定（须在 input_field 之后创建）
+        self._kb = self._make_keybindings()
+
+        # ── 布局过滤器 ────────────────────────────────────
+        is_intro = Condition(lambda: self._is_intro)
+
+        # ── Application ──────────────────────────────────
+        self._pt_app = Application(
+            layout=Layout(
+                HSplit([
+                    # ===== Intro 界面：居中 Logo + 矩形输入框 =====
+                    ConditionalContainer(
+                        content=HSplit([
+                            Window(height=D(weight=1), style="class:bg"),
+                            Window(
+                                content=FormattedTextControl(
+                                    text=lambda: ANSI(self._intro_ansi),
+                                    focusable=False,
+                                ),
+                                style="class:bg",
+                                wrap_lines=False,
+                            ),
+                            Window(height=1, style="class:bg"),
+                            # 居中矩形输入框
+                            VSplit([
+                                Window(style="class:bg"),
+                                Frame(
+                                    body=self._intro_input,
+                                    title="",
+                                    style="class:bg",
+                                    width=D(min=40, max=64),
+                                ),
+                                Window(style="class:bg"),
+                            ]),
+                            Window(
+                                height=1,
+                                content=FormattedTextControl(
+                                    lambda: [("class:hint", "  Enter 提交  ·  Shift+Tab 切换模式  ·  Ctrl+D 退出")]
+                                ),
+                            ),
+                            Window(height=D(weight=2), style="class:bg"),
+                        ]),
+                        filter=is_intro,
+                    ),
+                    # ===== 对话界面：可滚动输出区 =====
+                    ConditionalContainer(
+                        content=Window(
+                            content=self._output_ctrl,
+                            wrap_lines=True,
+                            style="class:output",
+                            right_margins=[ScrollbarMargin(display_arrows=True)],
+                        ),
+                        filter=~is_intro,
+                    ),
+                    # 分隔线（对话界面专用）
+                    ConditionalContainer(
+                        content=Window(height=1, char="─", style="class:separator"),
+                        filter=~is_intro,
+                    ),
+                    # 底部输入栏（对话界面专用）
+                    ConditionalContainer(
+                        content=VSplit([
+                            Window(
+                                width=2,
+                                content=FormattedTextControl(
+                                    lambda: [("class:prompt", "> ")]
+                                ),
+                            ),
+                            self._chat_input,
+                        ]),
+                        filter=~is_intro,
+                    ),
+                    # 状态栏（始终显示）
+                    Window(
+                        height=1,
+                        content=FormattedTextControl(self._get_status_text),
+                        style="class:statusbar",
+                    ),
+                ]),
+                focused_element=self._intro_input,
+            ),
+            key_bindings=self._kb,
+            full_screen=True,
+            style=_APP_STYLE,
+            mouse_support=True,
+        )
+
+    # ── 输出 ──────────────────────────────────────────────────────────────────
+
+    def append_output(self, text: str) -> None:
+        """线程安全地向输出区追加文本（可从 agent 线程调用）。"""
+        # 规范化换行（Windows \r\n → \n，孤立 \r 删除）
+        text = text.replace("\r\n", "\n").replace("\r", "")
+        self._output_content += text
+        if self._pt_loop and not self._pt_loop.is_closed():
+            self._pt_loop.call_soon_threadsafe(self._pt_app.invalidate)
+
+    # ── render 快照方法（保证 text / cursor_position 基于同一内容）──────────────
+
+    def _snapshot_text(self) -> ANSI:
+        """
+        每次 render 时抓取内容快照，同步更新 _render_line_count。
+        text() 先于 get_cursor_position() 被调用，确保两者一致。
+        """
+        snapshot = self._output_content          # 原子读取（Python 字符串不可变）
+        plain = _ANSI_RE.sub("", snapshot)
+        self._render_line_count = plain.count("\n")
+        return ANSI(snapshot)
+
+    def _snapshot_cursor(self) -> Point:
+        """基于快照行数和滚动偏移返回游标位置，永不超出 fragment_lines 边界。"""
+        y = max(0, self._render_line_count - self._view_offset)
+        return Point(x=0, y=y)
+
+    def _emit_rich(self, fn: Callable[[RichConsole], None]) -> None:
+        """将 Rich 渲染结果转为 ANSI 字符串后发送到输出区。"""
+        self.append_output(_rich_to_ansi(fn))
+
+    # ── 状态栏 ────────────────────────────────────────────────────────────────
+
+    def _get_status_text(self) -> list:
+        mode = self._state.mode.value.upper()
+        name = self._state.session_name or "新会话"
+        suffix = "  [运行中…]" if self._is_running else ""
+        return [
+            ("class:statusbar.mode", f" {mode} "),
+            ("class:statusbar", f" · {name}{suffix} · Shift+Tab 切换 · /exit 退出"),
+        ]
+
+    # ── 键绑定 ────────────────────────────────────────────────────────────────
+
+    def _make_keybindings(self) -> KeyBindings:
+        kb = KeyBindings()
+        intro_inp = self._intro_input
+        chat_inp = self._chat_input
+
+        # ── Intro 页 Enter：首次提交，切换到对话界面 ──────
+        @kb.add("enter", filter=has_focus(intro_inp), eager=True)
+        def on_enter_intro(event) -> None:
+            text = intro_inp.text.strip()
+            intro_inp.text = ""
+            if not text:
+                return
+            # 先切换焦点再改状态，避免 redraw 找不到焦点控件
+            event.app.layout.focus(chat_inp)
+            self._is_intro = False
+            self._view_offset = 0   # 回到底部，追踪新内容
+            self._emit_user_message(text)
+            asyncio.ensure_future(self._process_input(text))
+
+        # ── Chat 页 Enter：普通对话 / 确认回复 ───────────
+        @kb.add("enter", filter=has_focus(chat_inp), eager=True)
+        def on_enter_chat(event) -> None:
+            text = chat_inp.text.strip()
+            chat_inp.text = ""
+            if not text:
+                return
+            if self._awaiting_confirm:
+                self._awaiting_confirm = False
+                self._confirm_queue.put(text)
+                return
+            if self._is_running:
+                return
+            self._view_offset = 0   # 回到底部，追踪新内容
+            self._emit_user_message(text)
+            asyncio.ensure_future(self._process_input(text))
+
+        @kb.add("escape", "enter", filter=has_focus(chat_inp))
+        def on_meta_enter(event) -> None:
+            """Alt+Enter 插入换行（多行输入）。"""
+            chat_inp.buffer.insert_text("\n")
+
+        # ── 输出区键盘滚动 ────────────────────────────────
+        @kb.add("pageup")
+        def on_pageup(event) -> None:
+            self._view_offset = min(self._render_line_count, self._view_offset + 20)
+            self._pt_app.invalidate()
+
+        @kb.add("pagedown")
+        def on_pagedown(event) -> None:
+            self._view_offset = max(0, self._view_offset - 20)
+            self._pt_app.invalidate()
+
+        @kb.add("c-end")
+        def on_ctrl_end(event) -> None:
+            """Ctrl+End 跳回最底部（恢复自动追尾）。"""
+            self._view_offset = 0
+            self._pt_app.invalidate()
+
+        @kb.add("s-tab")
+        def on_shift_tab(event) -> None:
+            new_mode = self._state.cycle_mode()
+            if not self._is_intro:
+                self._emit_rich(
+                    lambda c: c.print(
+                        f"[dim]→ 模式已切换至 [{new_mode.value.upper()}][/dim]\n"
+                    )
+                )
+
+        @kb.add("c-c")
+        def on_ctrl_c(event) -> None:
+            active = intro_inp if self._is_intro else chat_inp
+            if active.text:
+                active.text = ""
+            else:
+                self._pt_app.exit()
+
+        @kb.add("c-d")
+        def on_ctrl_d(event) -> None:
+            self._pt_app.exit()
+
+        return kb
+
+    # ── 用户消息渲染 ──────────────────────────────────────────────────────────
+
+    def _emit_user_message(self, text: str) -> None:
+        """渲染用户消息：上下横线 + 亮色 > 文本，各留一行空白。"""
+        from rich.rule import Rule
+        def _render(c: RichConsole) -> None:
+            c.print()
+            c.print(Rule(style="#30363d"))
+            c.print()
+            c.print(f"  [bold #79c0ff]> {text}[/bold #79c0ff]")
+            c.print()
+            c.print(Rule(style="#30363d"))
+            c.print()
+        self._emit_rich(_render)
+
+    # ── 确认回调 ──────────────────────────────────────────────────────────────
+
+    def make_confirm_callback(self) -> Callable[[str], str]:
+        """阻塞 agent 线程，等待用户在输入框回复确认问题。"""
+        def callback(prompt_text: str) -> str:
+            self._emit_rich(
+                lambda c: c.print(f"[yellow]{prompt_text}[/yellow]")
+            )
+            self._awaiting_confirm = True
+            return self._confirm_queue.get()
+        return callback
+
+    # ── 输入处理 ──────────────────────────────────────────────────────────────
+
+    async def _process_input(self, text: str) -> None:
+        """异步分发：命令路由 / Agent 执行 / 后处理。"""
+        loop = asyncio.get_event_loop()
+
+        if self._router.is_command(text):
+            await loop.run_in_executor(None, lambda: self._router.dispatch(text))
+            return
+
+        self._is_running = True
+        self._pt_app.invalidate()
+        try:
+            if self._state.mode == Mode.PLAN:
+                await loop.run_in_executor(None, lambda: self._handle_plan_mode(text))
+            else:
+                try:
+                    await loop.run_in_executor(None, lambda: self._loop.run(text))
+                except LLMError as e:
+                    self._emit_rich(
+                        lambda c: c.print(f"[bold red]LLM 调用失败：{e}[/bold red]")
+                    )
+                    confirm_fn = self.make_confirm_callback()
+                    retry = await loop.run_in_executor(
+                        None, lambda: confirm_fn("是否重试？[y/N]")
+                    )
+                    if retry.lower() == "y":
+                        try:
+                            await loop.run_in_executor(None, lambda: self._loop.run(text))
+                        except LLMError as e2:
+                            self._emit_rich(
+                                lambda c: c.print(f"[bold red]重试也失败了：{e2}[/bold red]")
+                            )
+            self.append_output("\n")
+            await loop.run_in_executor(None, lambda: self._post_run_hooks(text))
+        except SystemExit:
+            self._pt_app.exit()
+        except Exception as e:
+            log.exception("处理输入时发生异常")
+            self._emit_rich(lambda c: c.print(f"[bold red]错误：{e}[/bold red]"))
+        finally:
+            self._is_running = False
+            self._pt_app.invalidate()
+
+    # ── 后处理 ────────────────────────────────────────────────────────────────
+
+    def _post_run_hooks(self, user_input: str) -> None:
+        """首轮自动命名 + 会话持久化（在 agent 线程中执行）。"""
+        if not self._named and not self._state.session_name:
+            try:
+                name_resp = self._loop.llm.chat(
+                    [
+                        {
+                            "role": "system",
+                            "content": "请用不超过10个中文字为这个对话会话起一个简短的名称，只输出名称本身，不要加引号或其他符号。",
+                        },
+                        {
+                            "role": "user",
+                            "content": (
+                                self._loop.messages[0]["content"]
+                                if self._loop.messages
+                                else "新会话"
+                            ),
+                        },
+                    ],
+                    max_tokens=20,
+                )
+                self._state.session_name = (name_resp.get("content") or "").strip()[:10]
+            except Exception as e:
+                log.warning("会话自动命名失败: %s", e)
+            if not self._state.session_name:
+                self._state.session_name = (
+                    f"{datetime.now().strftime('%Y%m%d')}-{self._state.session_id[:6]}"
+                )
+            self._named = True
+        _sync_session_state(self._session, self._state, self._loop)
+        self._store.save(self._session)
+
+    # ── Plan 模式 ─────────────────────────────────────────────────────────────
+
+    def _handle_plan_mode(self, user_input: str) -> None:
+        """Plan 模式：生成计划 → 用户审批 → 逐步执行（在 agent 线程中）。"""
+        import json
+        import os
+        import subprocess
+        import tempfile
+
+        from agent.plan.planner import Planner
+        from agent.plan.tracker import PlanTracker
+
+        confirm = self.make_confirm_callback()
+        planner = Planner(self._loop.llm)
+
+        self._renderer.print_status("正在生成计划...")
+        try:
+            plan = planner.generate(user_input, self._loop.messages)
+        except ValueError as e:
+            self._renderer.print_error(str(e))
+            return
+
+        self._renderer.render_plan(plan)
+
+        while True:
+            choice = confirm("[y] 执行 / [n] 取消 / [e] 编辑").strip().lower()
+            if choice == "n":
+                self._renderer.print_status("已取消计划")
+                return
+            if choice == "e":
+                with tempfile.NamedTemporaryFile(
+                    mode="w", suffix=".json", delete=False, encoding="utf-8"
+                ) as f:
+                    json.dump(plan.to_dict(), f, ensure_ascii=False, indent=2)
+                    tmp_file = Path(f.name)
+                editor = os.environ.get("EDITOR", "vi")
+
+                async def _run_editor_coro() -> None:
+                    def _run() -> None:
+                        try:
+                            subprocess.call([editor, str(tmp_file)])
+                        except FileNotFoundError:
+                            subprocess.call(["notepad", str(tmp_file)])
+                    await self._pt_app.run_in_terminal(_run)
+
+                if self._pt_loop:
+                    fut = asyncio.run_coroutine_threadsafe(
+                        _run_editor_coro(), self._pt_loop
+                    )
+                    fut.result()
+                try:
+                    data = json.loads(tmp_file.read_text(encoding="utf-8"))
+                    from agent.plan.planner import Plan
+                    plan = Plan.from_dict(data)
+                    self._renderer.render_plan(plan)
+                except (json.JSONDecodeError, KeyError) as e:
+                    self._renderer.print_error(f"JSON 格式错误：{e}")
+                    continue
+                finally:
+                    tmp_file.unlink(missing_ok=True)
+                continue
+            if choice == "y":
+                break
+            self._renderer.print_error("请输入 y / n / e")
+
+        tracker = PlanTracker(plan, on_update=self._renderer.render_plan)
+        self._state.current_plan = plan.to_dict()
+
+        try:
+            while not tracker.is_complete():
+                step = tracker.current_step()
+                if step is None:
+                    break
+                tracker.start_step(step["id"])
+                self._emit_rich(
+                    lambda c: c.print(
+                        f"\n[bold cyan]▶ 执行步骤 {step['id']}[/bold cyan]: {step['desc']}"
+                    )
+                )
+                msg_before = len(self._loop.messages)
+                result = self._loop.run(f"[步骤 {step['id']}] {step['desc']}")
+                self.append_output("\n")
+                new_msgs = self._loop.messages[msg_before:]
+                tool_failed = any(
+                    m.get("role") == "tool" and "[错误]" in m.get("content", "")
+                    for m in new_msgs
+                )
+                if "最大步骤数" in result or tool_failed:
+                    tracker.fail_step(step["id"])
+                    self._loop.messages.append({
+                        "role": "user",
+                        "content": f"步骤 {step['id']} 失败。请决定是否继续。",
+                    })
+                else:
+                    tracker.complete_step(step["id"])
+        finally:
+            self._session.plan = plan.to_dict()
+            self._state.current_plan = None
+
+        self._renderer.print_status("计划执行完成")
+
+    # ── 启动 ──────────────────────────────────────────────────────────────────
+
+    async def run_async(self) -> None:
+        """主入口：运行 prompt_toolkit Application。"""
+        self._pt_loop = asyncio.get_event_loop()
+        await self._pt_app.run_async()
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 模块级辅助函数
+# ──────────────────────────────────────────────────────────────────────────────
+
+def _sync_session_state(session, state: AgentState, loop: AgentLoop) -> None:
+    """将运行时状态同步到 session 对象，供持久化使用。"""
+    session.id = state.session_id
+    session.name = state.session_name
+    session.mode = state.mode.value
+    session.messages = loop.messages
+    session.working_memory = loop.working_memory
+    session.trusted_commands = state.trusted_commands
+    session.todo_items = state.todo_items
+
+
+def _build_registry(state: AgentState):
+    from agent.tools.registry import ToolRegistry
+    from agent.tools import (
+        bash, edit_file, glob_tool, grep_tool,
+        list_dir, read_file, todo_write, write_file,
+    )
+    registry = ToolRegistry()
+    registry.register("read_file",  read_file.handler,  read_file.SCHEMA)
+    registry.register("write_file", write_file.handler, write_file.SCHEMA)
+    registry.register("edit_file",  edit_file.handler,  edit_file.SCHEMA)
+    registry.register("bash",       bash.handler,       bash.SCHEMA)
+    registry.register("glob",       glob_tool.handler,  glob_tool.SCHEMA)
+    registry.register("grep",       grep_tool.handler,  grep_tool.SCHEMA)
+    registry.register("list_dir",   list_dir.handler,   list_dir.SCHEMA)
+    registry.register(
+        "todo_write",
+        todo_write.make_handler(state),
+        todo_write.SCHEMA,
+    )
+    return registry
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 入口
+# ──────────────────────────────────────────────────────────────────────────────
 
 def run() -> None:
-    """启动 agent TUI 主循环。"""
+    """启动 AstroCode TUI 主循环。"""
+    # Windows 终端切换到 UTF-8 代码页，确保块字符正常显示
+    import sys
+    if sys.platform == "win32":
+        import subprocess
+        subprocess.run(["chcp", "65001"], shell=True, capture_output=True)
+
     config = Config.from_env()
     setup_logging(config.log_level)
-    log = get_logger(__name__)
-    log.info("AstroCode 启动 model=%s mode=%s max_steps=%d",
-             config.model, config.default_mode, config.max_steps)
+    log.info(
+        "AstroCode 启动 model=%s mode=%s max_steps=%d",
+        config.model, config.default_mode, config.max_steps,
+    )
+
     state = AgentState(mode=Mode[config.default_mode.upper()])
-    state.session_id = f"sess_{datetime.now().strftime('%Y%m%d')}_{uuid.uuid4().hex[:6]}"
+    state.session_id = (
+        f"sess_{datetime.now().strftime('%Y%m%d')}_{uuid.uuid4().hex[:6]}"
+    )
     renderer = Renderer()
     loop = AgentLoop(
         config=config,
@@ -32,261 +708,25 @@ def run() -> None:
         on_token=renderer.on_token,
         on_tool_start=renderer.on_tool_start,
         on_tool_end=renderer.on_tool_end,
-        confirm_callback=_make_confirm_callback(),
+        confirm_callback=None,   # 由 AstroApp 创建后注入
     )
-    # T-21：加载 L3 项目记忆
-    _pm_path = Path("project_memory.md")
-    if _pm_path.exists():
+
+    # 加载 L3 项目记忆
+    pm_path = Path("project_memory.md")
+    if pm_path.exists():
         try:
-            loop.project_memory = _pm_path.read_text(encoding="utf-8")
+            loop.project_memory = pm_path.read_text(encoding="utf-8")
             log.info("已加载项目记忆 %d 字符", len(loop.project_memory))
         except OSError as e:
             log.warning("读取 project_memory.md 失败: %s", e)
-    from agent.memory.session import SessionStore, Session
+
+    from agent.memory.session import Session, SessionStore
     store = SessionStore()
-    session = Session(
-        id=state.session_id,
-        mode=state.mode.value,
-    )
+    session = Session(id=state.session_id, mode=state.mode.value)
     router = CommandRouter(state, loop, renderer, store=store)
-    _start_prompt_session(state, loop, router, renderer, store, session)
 
+    app = AstroApp(config, state, loop, router, renderer, store, session)
+    renderer.set_app(app)
+    loop._confirm_callback = app.make_confirm_callback()
 
-def _build_registry(state: AgentState) -> "ToolRegistry":
-    from agent.tools.registry import ToolRegistry
-    from agent.tools import read_file, write_file, edit_file, bash, glob_tool, grep_tool, list_dir, todo_write
-
-    registry = ToolRegistry()
-    registry.register("read_file", read_file.handler, read_file.SCHEMA)
-    registry.register("write_file", write_file.handler, write_file.SCHEMA)
-    registry.register("edit_file", edit_file.handler, edit_file.SCHEMA)
-    registry.register("bash", bash.handler, bash.SCHEMA)
-    registry.register("glob", glob_tool.handler, glob_tool.SCHEMA)
-    registry.register("grep", grep_tool.handler, grep_tool.SCHEMA)
-    registry.register("list_dir", list_dir.handler, list_dir.SCHEMA)
-    registry.register("todo_write", todo_write.make_handler(state), todo_write.SCHEMA)
-    return registry
-
-
-def _make_confirm_callback() -> "Callable[[str], str]":
-    """返回在终端读取用户确认的回调（y/a/n）。"""
-    def callback(prompt: str) -> str:
-        try:
-            return input(prompt).strip().lower() or "n"
-        except (KeyboardInterrupt, EOFError):
-            return "n"
-    return callback
-
-
-def _start_prompt_session(
-    state: AgentState,
-    loop: AgentLoop,
-    router: "CommandRouter",
-    renderer: "Renderer",
-    store: "SessionStore",
-    session: "Session",
-) -> None:
-    from rich.console import Console
-    from prompt_toolkit import PromptSession
-    from prompt_toolkit.key_binding import KeyBindings
-
-    console = Console()
-    console.print(f"[bold]AstroCode[/bold] [dim]模式: {state.mode.value} | /exit 退出 | /mode [ask|plan|auto] 切换模式[/dim]")
-    console.print("[dim]" + "─" * 50 + "[/dim]")
-
-    kb = KeyBindings()
-
-    @kb.add("s-tab")
-    def _handle_shift_tab(event: object) -> None:
-        new_mode = state.cycle_mode()
-        print(f"\n已切换至 {new_mode.value} 模式")
-
-    pt_session: PromptSession = PromptSession(
-        key_bindings=kb,
-        bottom_toolbar=lambda: f"[{state.mode.value}] {state.session_name or '新会话'}",
-    )
-
-    _named = False  # 是否已自动命名
-
-    while True:
-        try:
-            user_input = pt_session.prompt("\n> ").strip()
-        except KeyboardInterrupt:
-            continue
-        except EOFError:
-            console.print("\n[dim]退出[/dim]")
-            break
-
-        if not user_input:
-            continue
-
-        if router.is_command(user_input):
-            router.dispatch(user_input)
-            continue
-
-        try:
-            if state.mode == Mode.PLAN:
-                _handle_plan_mode(user_input, loop, renderer, state, console, session)
-            else:
-                try:
-                    loop.run(user_input)
-                except LLMError as e:
-                    renderer.print_error(f"LLM 调用失败：{e}")
-                    retry = input("是否重试？[y/N] ").strip().lower()
-                    if retry == "y":
-                        try:
-                            loop.run(user_input)
-                        except LLMError as e2:
-                            renderer.print_error(f"重试也失败了：{e2}")
-                console.print()  # 流式输出后换行
-
-            # T-19：首轮完成后自动命名
-            if not _named and not state.session_name:
-                try:
-                    name_resp = loop.llm.chat(
-                        [
-                            {"role": "system", "content": "请用不超过10个中文字为这个对话会话起一个简短的名称，只输出名称本身，不要加引号或其他符号。"},
-                            {"role": "user", "content": loop.messages[0]["content"] if loop.messages else "新会话"},
-                        ],
-                        max_tokens=20,
-                    )
-                    state.session_name = (name_resp.get("content") or "").strip()[:10]
-                except Exception as e:
-                    from agent.core.logger import get_logger as _get_logger
-                    _get_logger(__name__).warning("会话自动命名失败: %s", e)
-                if not state.session_name:
-                    state.session_name = f"{datetime.now().strftime('%Y%m%d')}-session-{state.session_id[:6]}"
-                _named = True
-
-            # 持久化会话
-            session.id = state.session_id
-            session.name = state.session_name
-            session.mode = state.mode.value
-            session.messages = loop.messages
-            session.working_memory = loop.working_memory
-            session.trusted_commands = state.trusted_commands
-            session.todo_items = state.todo_items
-            store.save(session)
-
-        except KeyboardInterrupt:
-            console.print("\n[dim]已中断[/dim]")
-        except Exception as e:
-            renderer.print_error(str(e))
-
-
-def _handle_plan_mode(
-    user_input: str,
-    loop: AgentLoop,
-    renderer: "Renderer",
-    state: AgentState,
-    console: "Console",
-    session: "Session",
-) -> None:
-    """Plan 模式：生成计划 → 用户审批 → 逐步执行。"""
-    import json
-    import os
-    import subprocess
-    import tempfile
-    from agent.plan.planner import Planner
-    from agent.plan.tracker import PlanTracker
-
-    planner = Planner(loop.llm)
-
-    # 1. 生成计划
-    renderer.print_status("正在生成计划...")
-    try:
-        plan = planner.generate(user_input, loop.messages)
-    except ValueError as e:
-        renderer.print_error(str(e))
-        return
-
-    # 2. 展示计划
-    renderer.render_plan(plan)
-
-    # 3. 用户审批循环
-    while True:
-        try:
-            choice = input("\n[y] 执行 / [n] 取消 / [e] 编辑 > ").strip().lower()
-        except (KeyboardInterrupt, EOFError):
-            renderer.print_status("已取消")
-            return
-
-        if choice == "n":
-            renderer.print_status("已取消计划")
-            return
-
-        if choice == "e":
-            # 写入临时文件，打开编辑器
-            from pathlib import Path as _Path
-            with tempfile.NamedTemporaryFile(
-                mode="w", suffix=".json", delete=False, encoding="utf-8"
-            ) as f:
-                json.dump(plan.to_dict(), f, ensure_ascii=False, indent=2)
-                tmp_file = _Path(f.name)
-
-            editor = os.environ.get("EDITOR", "vi")
-            try:
-                subprocess.call([editor, str(tmp_file)])
-            except FileNotFoundError:
-                subprocess.call(["notepad", str(tmp_file)])  # Windows 回退
-
-            try:
-                data = json.loads(tmp_file.read_text(encoding="utf-8"))
-                from agent.plan.planner import Plan
-                plan = Plan.from_dict(data)
-                renderer.render_plan(plan)
-            except (json.JSONDecodeError, KeyError) as e:
-                renderer.print_error(f"JSON 格式错误：{e}，请重新编辑")
-                continue
-            finally:
-                tmp_file.unlink(missing_ok=True)
-            continue  # 重新显示审批提示
-
-        if choice == "y":
-            break
-
-        renderer.print_error("请输入 y / n / e")
-
-    # 4. 逐步执行
-    tracker = PlanTracker(plan, on_update=renderer.render_plan)
-    state.current_plan = plan.to_dict()
-
-    try:
-        while not tracker.is_complete():
-            step = tracker.current_step()
-            if step is None:
-                break
-
-            tracker.start_step(step["id"])
-            console.print(f"\n[bold cyan]▶ 执行步骤 {step['id']}[/bold cyan]: {step['desc']}")
-
-            msg_count_before = len(loop.messages)
-            result = loop.run(f"[步骤 {step['id']}] {step['desc']}")
-            console.print()  # 流式输出换行
-
-            # 检查是否达到最大步骤数
-            reached_max = "最大步骤数" in result
-            # 检查本步骤中是否有工具返回错误
-            new_msgs = loop.messages[msg_count_before:]
-            tool_failed = any(
-                m.get("role") == "tool" and "[错误]" in m.get("content", "")
-                for m in new_msgs
-            )
-
-            if reached_max or tool_failed:
-                tracker.fail_step(step["id"])
-                fail_reason = result if reached_max else "步骤中有工具调用失败"
-                loop.messages.append({
-                    "role": "user",
-                    "content": (
-                        f"步骤 {step['id']} 失败：{fail_reason}。"
-                        f"请决定是否继续后续步骤。"
-                    ),
-                })
-            else:
-                tracker.complete_step(step["id"])
-    finally:
-        session.plan = plan.to_dict()  # 持久化最终计划状态（含步骤完成情况）
-        state.current_plan = None
-
-    renderer.print_status("计划执行完成")
+    asyncio.run(app.run_async())

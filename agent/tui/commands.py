@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from agent.core.logger import get_logger
 from agent.core.state import AgentState, Mode
+
+log = get_logger(__name__)
 
 COMMANDS = {
     "/mode": "切换执行模式：/mode [ask|plan|auto]",
@@ -25,6 +28,16 @@ class CommandRouter:
     def is_command(self, text: str) -> bool:
         return text.strip().startswith("/")
 
+    _HANDLERS: dict[str, str] = {
+        "/mode": "_cmd_mode",
+        "/sessions": "_cmd_sessions",
+        "/resume": "_cmd_resume",
+        "/compact": "_cmd_compact",
+        "/clear": "_cmd_clear",
+        "/rename": "_cmd_rename",
+        "/exit": "_cmd_exit",
+    }
+
     def dispatch(self, text: str) -> bool:
         """
         执行斜杠命令，返回 True 表示已处理（不应送给 LLM）。
@@ -34,18 +47,9 @@ class CommandRouter:
         cmd = parts[0].lower()
         args = parts[1] if len(parts) > 1 else ""
 
-        handlers = {
-            "/mode": self._cmd_mode,
-            "/sessions": self._cmd_sessions,
-            "/resume": self._cmd_resume,
-            "/compact": self._cmd_compact,
-            "/clear": self._cmd_clear,
-            "/rename": self._cmd_rename,
-            "/exit": self._cmd_exit,
-        }
-
-        if cmd in handlers:
-            handlers[cmd](args)
+        method_name = self._HANDLERS.get(cmd)
+        if method_name:
+            getattr(self, method_name)(args)
             return True
 
         self.renderer.print_error(f"未知命令 '{cmd}'。可用命令：{', '.join(COMMANDS.keys())}")
@@ -72,9 +76,8 @@ class CommandRouter:
         if not summaries:
             self.renderer.print_status("暂无历史会话。")
             return
-        from rich.console import Console
         from rich.table import Table
-        console = Console()
+        from agent.tui.renderer import _rich_to_ansi
         table = Table(title="历史会话", show_header=True)
         table.add_column("ID（前缀）", style="cyan")
         table.add_column("名称")
@@ -87,7 +90,7 @@ class CommandRouter:
                 s.updated_at[:19].replace("T", " "),
                 str(s.step_count),
             )
-        console.print(table)
+        self.renderer._emit(_rich_to_ansi(lambda c: c.print(table)))
 
     def _cmd_resume(self, args: str) -> None:
         if not self.store:
@@ -122,8 +125,7 @@ class CommandRouter:
         try:
             self.state.set_mode(Mode[session.mode.upper()])
         except KeyError:
-            from agent.core.logger import get_logger as _get_logger
-            _get_logger(__name__).warning("会话模式 '%s' 无效，保持当前模式", session.mode)
+            log.warning("会话模式 '%s' 无效，保持当前模式", session.mode)
 
         last_msg = ""
         if session.messages:
@@ -139,7 +141,7 @@ class CommandRouter:
         )
 
     def _cmd_compact(self, args: str) -> None:
-        from agent.memory.compressor import compress, estimate_tokens, should_compress
+        from agent.memory.compressor import compress, estimate_tokens, should_compress, RECENT_KEEP
         msgs = self.loop.messages
         if not msgs:
             self.renderer.print_status("当前对话历史为空，无需压缩。")
@@ -156,7 +158,7 @@ class CommandRouter:
         new_tokens = estimate_tokens(new_msgs)
         if new_tokens == old_tokens:
             self.renderer.print_status(
-                f"消息数不足（≤{10}条），无需压缩。当前约 {old_tokens} tokens。"
+                f"消息数不足（≤{RECENT_KEEP}条），无需压缩。当前约 {old_tokens} tokens。"
             )
             return
         self.renderer.print_status(
