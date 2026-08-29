@@ -688,7 +688,8 @@ def _build_registry(state: AgentState, config: "Config | None" = None, renderer:
     """
     构建工具注册表和 Skill 注册表。
     config 和 renderer 均非 None 时注册 dispatch_subagent 工具。
-    返回 (ToolRegistry, SkillRegistry)。
+    返回 (ToolRegistry, SkillRegistry, subagent_flush | None)。
+    subagent_flush 是 dispatch_subagent 执行完毕后应先调用的 flush 回调。
     """
     from agent.skills.loader import SkillLoader
     from agent.skills.registry import SkillRegistry
@@ -723,12 +724,14 @@ def _build_registry(state: AgentState, config: "Config | None" = None, renderer:
     registry.register("load_skill", make_load_skill_handler(skill_registry), load_skill_schema)
 
     # dispatch_subagent 工具（需要 config 来创建 LLMClient）
+    subagent_flush: "Callable | None" = None
     if config is not None and renderer is not None:
         from agent.llm.client import LLMClient
         from agent.tools.dispatch_subagent import make_handler as make_dispatch_handler
         from agent.tools.dispatch_subagent import SCHEMA as dispatch_schema
         llm_client = LLMClient(config)
         cbs = _make_subagent_callbacks(renderer)
+        subagent_flush = cbs["flush"]
         dispatch_handler = make_dispatch_handler(
             llm_client=llm_client,
             registry=registry,
@@ -740,51 +743,101 @@ def _build_registry(state: AgentState, config: "Config | None" = None, renderer:
         )
         registry.register("dispatch_subagent", dispatch_handler, dispatch_schema)
 
-    return registry, skill_registry
+    return registry, skill_registry, subagent_flush
 
 
 def _make_subagent_callbacks(renderer: "Renderer") -> dict:
     """
     构建 subagent 的 TUI 渲染回调，所有输出经由 renderer._emit() 写入 TUI 缓冲区。
-    token 输出加 "  │ " 前缀，工具调用折叠头同样加前缀。
+    token 输出加 "  │ " 前缀；超过终端宽度时手动折行并重新加前缀，
+    确保折行续行也带竖线，不依赖 TUI 自动折行。
     """
     from agent.tui.renderer import _preview_args
     PREFIX = "  │ "
-    at_line_start = [True]  # 可变单元格：True = 下一段输出需先打印前缀
+    PREFIX_LEN = len(PREFIX)
+
+    # 跨 token 调用的可变状态
+    at_line_start = [True]   # True = 下一个字符需先打印前缀
+    current_col = [0]        # 当前行已写字符数（前缀后的内容列）
+
+    def _max_content_width() -> int:
+        """可用内容宽度 = 终端列数 - 前缀长度 - 1（安全边距）。"""
+        cols = shutil.get_terminal_size((80, 24)).columns
+        return max(20, cols - PREFIX_LEN - 1)
 
     def on_subagent_token(token: str) -> None:
         if not token:
             return
+        max_w = _max_content_width()
         output: list[str] = []
+
         for i, segment in enumerate(token.split("\n")):
             if i > 0:
+                # 源文本中的换行
                 output.append("\n")
                 at_line_start[0] = True
-            if segment:
-                if at_line_start[0]:
+                current_col[0] = 0
+
+            if not segment:
+                continue
+
+            # 行首加前缀
+            if at_line_start[0]:
+                output.append(PREFIX)
+                at_line_start[0] = False
+                current_col[0] = 0
+
+            # 手动折行：超出 max_w 时插入换行 + 前缀
+            pos = 0
+            seg_len = len(segment)
+            while pos < seg_len:
+                available = max_w - current_col[0]
+                if available <= 0:
+                    output.append("\n")
                     output.append(PREFIX)
-                    at_line_start[0] = False
-                output.append(segment)
+                    current_col[0] = 0
+                    available = max_w
+                chunk = min(available, seg_len - pos)
+                output.append(segment[pos: pos + chunk])
+                current_col[0] += chunk
+                pos += chunk
+                if pos < seg_len:
+                    # 还有剩余，需要折行
+                    output.append("\n")
+                    output.append(PREFIX)
+                    current_col[0] = 0
+
         if output:
             renderer._emit("".join(output))
 
+    def flush() -> None:
+        """子 agent 结束时，若当前行未换行则补一个换行，避免完成标记紧贴内容。"""
+        if not at_line_start[0]:
+            renderer._emit("\n")
+            at_line_start[0] = True
+            current_col[0] = 0
+
     def on_subagent_tool_start(tool_name: str, args: dict) -> None:
+        # 子 agent 的工具调用折叠头加缩进前缀
         preview = _preview_args(args)
+        _tn = tool_name
+        _pv = preview
         renderer._emit_rich(
             lambda c: c.print(
-                f"{PREFIX}[bold cyan]▶ {tool_name}[/bold cyan][dim]({preview})[/dim]"
+                f"{PREFIX}[bold cyan]▶ {_tn}[/bold cyan][dim]({_pv})[/dim]"
             )
         )
 
     def on_subagent_tool_end(tool_name: str, result: str, status: str = "ok") -> None:  # noqa: ARG001
         icon = "[green]✓[/green]" if status == "ok" else "[red]✗[/red]"
-        _icon = icon  # 捕获到闭包，避免 lambda 晚绑定
+        _icon = icon
         renderer._emit_rich(lambda c: c.print(f"{PREFIX}  {_icon}"))
 
     return {
         "on_token": on_subagent_token,
         "on_tool_start": on_subagent_tool_start,
         "on_tool_end": on_subagent_tool_end,
+        "flush": flush,
     }
 
 
@@ -812,14 +865,25 @@ def run() -> None:
         f"sess_{datetime.now().strftime('%Y%m%d')}_{uuid.uuid4().hex[:6]}"
     )
     renderer = Renderer()
-    registry, skill_registry = _build_registry(state, config, renderer)
+    registry, skill_registry, subagent_flush = _build_registry(state, config, renderer)
+
+    def _on_tool_end(tool_name: str, result: str, status: str = "ok") -> None:
+        if tool_name == "dispatch_subagent":
+            # subagent 输出已经实时流式渲染，完成后只输出一行标记
+            if subagent_flush is not None:
+                subagent_flush()
+            _icon = "[green]✓[/green]" if status == "ok" else "[red]✗[/red]"
+            renderer._emit_rich(lambda c: c.print(f"  [dim]── 子 agent 执行完毕 {_icon}[/dim]"))
+        else:
+            renderer.on_tool_end(tool_name, result, status)
+
     loop = AgentLoop(
         config=config,
         state=state,
         registry=registry,
         on_token=renderer.on_token,
         on_tool_start=renderer.on_tool_start,
-        on_tool_end=renderer.on_tool_end,
+        on_tool_end=_on_tool_end,
         confirm_callback=None,   # 由 AstroApp 创建后注入
         skill_registry=skill_registry,
     )
