@@ -403,14 +403,14 @@
 **目标**：扫描 skill 目录，构建 index，支持按需全量加载 SKILL.md 内容。
 
 **AC**：
-- [ ] `SkillLoader.load_index(cwd: Path) -> dict[str, SkillEntry]` 扫描 `~/.astrocode/skills/` 和 `{cwd}/.astro/skills/`，项目级覆盖同名全局
-- [ ] `SkillEntry` 含 `name: str`、`description: str`（从 frontmatter 读取，无则为空字符串）、`path: Path`
-- [ ] `SkillLoader.load_content(entry: SkillEntry) -> str` 读取 SKILL.md，去除 YAML frontmatter，返回 prompt 正文
-- [ ] `SkillRegistry.to_index_prompt() -> str` 返回可注入 system prompt 的 skill 列表文本（每行 `- name: description`）
-- [ ] `SkillRegistry.get_content(name: str) -> str` 首次加载后缓存，skill 不存在时抛 `KeyError`
-- [ ] 内置 skill 以 Python dict 形式定义在 `agent/skills/builtins.py`，优先级低于两个外部目录
-- [ ] 内置 skill 包含：`commit`、`review`、`test`、`refactor`（每个有 `description` 和 prompt 正文）
-- [ ] 任一目录不存在时静默跳过，不报错
+- [x] `SkillLoader.load_index(cwd: Path) -> dict[str, SkillEntry]` 扫描 `~/.astrocode/skills/` 和 `{cwd}/.astro/skills/`，项目级覆盖同名全局
+- [x] `SkillEntry` 含 `name: str`、`description: str`（从 frontmatter 读取，无则为空字符串）、`path: Path`
+- [x] `SkillLoader.load_content(entry: SkillEntry) -> str` 读取 SKILL.md，去除 YAML frontmatter，返回 prompt 正文
+- [x] `SkillRegistry.to_index_prompt() -> str` 返回可注入 system prompt 的 skill 列表文本（每行 `- name: description`）
+- [x] `SkillRegistry.get_content(name: str) -> str` 首次加载后缓存，skill 不存在时抛 `KeyError`
+- [x] 内置 skill 以 Python dict 形式定义在 `agent/skills/builtins.py`，优先级低于两个外部目录
+- [x] 内置 skill 包含：`commit`、`review`、`test`、`refactor`（每个有 `description` 和 prompt 正文）
+- [x] 任一目录不存在时静默跳过，不报错
 
 **实现要点**：frontmatter 解析只需处理 `---` 分隔的 YAML 头，用 `re` 或简单字符串切割即可，无需引入 `python-frontmatter` 依赖。
 
@@ -421,11 +421,11 @@
 **目标**：agent 可通过工具调用获取完整 skill 内容；启动时 skill index 注入 system prompt。
 
 **AC**：
-- [ ] `load_skill(name: str) -> ToolResult` 工具：返回指定 skill 的完整 prompt 正文；skill 不存在时返回 error ToolResult
-- [ ] `make_handler(skill_registry: SkillRegistry)` 工厂函数，handler 闭包引用 registry
-- [ ] `SystemPromptBuilder.build()` 在 system prompt 末尾追加 skill index 片段（仅当 registry 非空时追加）
-- [ ] `load_skill` 工具已在 `app.py` 的 `_build_registry()` 中注册
-- [ ] skill index 片段格式为：`## 可用 Skills\n- name: description\n...`
+- [x] `load_skill(name: str) -> ToolResult` 工具：返回指定 skill 的完整 prompt 正文；skill 不存在时返回 error ToolResult
+- [x] `make_handler(skill_registry: SkillRegistry)` 工厂函数，handler 闭包引用 registry
+- [x] `SystemPromptBuilder.build()` 在 system prompt 末尾追加 skill index 片段（仅当 registry 非空时追加）
+- [x] `load_skill` 工具已在 `app.py` 的 `_build_registry()` 中注册
+- [x] skill index 片段格式为：`## 可用 Skills\n- name: description\n...`
 
 ---
 
@@ -434,11 +434,11 @@
 **目标**：用户输入 `/<skill-name>` 时，加载对应 skill 内容并以 user message 注入对话。
 
 **AC**：
-- [ ] `CommandRouter.dispatch()` 在已有命令匹配失败后，查询 `SkillRegistry` 是否存在同名 skill
-- [ ] 若匹配：加载完整 skill 内容，以 `role="user"` 消息注入 `loop.messages`，并向用户确认（打印 "已加载 skill: {name}"）
-- [ ] 若不匹配：保持原有"未知命令"提示行为
-- [ ] `/<skill-name> 用户追加文本` 时：skill 内容作为一条 user message 注入，追加文本作为紧随其后的另一条 user message（两条独立消息）
-- [ ] `CommandRouter` 构造时接受可选的 `skill_registry: SkillRegistry | None` 参数
+- [x] `CommandRouter.dispatch()` 在已有命令匹配失败后，查询 `SkillRegistry` 是否存在同名 skill
+- [x] 若匹配：加载完整 skill 内容，以 `role="user"` 消息注入 `loop.messages`，并向用户确认（打印 "已加载 skill: {name}"）
+- [x] 若不匹配：保持原有"未知命令"提示行为
+- [x] `/<skill-name> 用户追加文本` 时：skill 内容先注入 messages，追加文本作为 user_input 传给 `loop.run()`（两条独立消息）
+- [x] `CommandRouter` 构造时接受可选的 `skill_registry: SkillRegistry | None` 参数
 
 **实现要点**：改动集中在 `commands.py` 的 `dispatch()` 方法末尾，无需修改其他命令的处理逻辑。
 
@@ -449,12 +449,12 @@
 **目标**：实现 SubagentRunner，支持嵌套 AgentLoop，内置 4 个角色模板。
 
 **AC**：
-- [ ] `agent/subagent/roles.py` 定义 `BUILTIN_ROLES: dict[str, str]`，包含 `code_review`、`test_writer`、`doc_writer`、`refactor` 四个角色的 system prompt 模板
-- [ ] `build_system_prompt(role: str | None, goal: str, context: str | None) -> str`：有 role 时用模板，无 role 时生成通用 system prompt；context 非空时追加"背景信息：{context}"
-- [ ] `SubagentRunner(llm_client, registry, config, system_prompt, max_steps, depth)` dataclass
-- [ ] `SubagentRunner.run(goal: str) -> str`：创建独立 messages 和 WorkingMemory，运行 AgentLoop 至终止，返回最终 assistant 消息文本
-- [ ] 子 agent 的 `on_token` / `on_tool_start` / `on_tool_end` 回调输出时加 `"  │ "` 前缀（由调用方注入回调实现）
-- [ ] `MAX_DEPTH = 2`：`depth >= MAX_DEPTH` 时 `run()` 抛 `RuntimeError`，由 `dispatch_subagent` handler 捕获返回 error ToolResult
+- [x] `agent/subagent/roles.py` 定义 `BUILTIN_ROLES: dict[str, str]`，包含 `code_review`、`test_writer`、`doc_writer`、`refactor` 四个角色的 system prompt 模板
+- [x] `build_system_prompt(role: str | None, goal: str, context: str | None) -> str`：有 role 时用模板，无 role 时生成通用 system prompt；context 非空时追加"背景信息：{context}"
+- [x] `SubagentRunner(llm_client, registry, config, system_prompt, max_steps, depth)` dataclass
+- [x] `SubagentRunner.run(goal: str) -> str`：创建独立 messages 和 WorkingMemory，运行 AgentLoop 至终止，返回最终 assistant 消息文本
+- [x] 子 agent 的 `on_token` / `on_tool_start` / `on_tool_end` 回调输出时加 `"  │ "` 前缀（由调用方注入回调实现）
+- [x] `MAX_DEPTH = 2`：`depth >= MAX_DEPTH` 时 `run()` 抛 `RuntimeError`，由 `dispatch_subagent` handler 捕获返回 error ToolResult
 
 **实现要点**：`SubagentRunner.run()` 内部直接实例化 `AgentLoop`，复用现有主循环逻辑，不重复实现工具执行流程。
 
@@ -465,12 +465,12 @@
 **目标**：主 agent 可通过工具调用派发子任务给 SubagentRunner。
 
 **AC**：
-- [ ] `dispatch_subagent(goal, role?, context?, max_steps?)` 工具注册到 ToolRegistry
-- [ ] `make_handler(llm_client, registry, config, current_depth, on_subagent_output?)` 工厂函数
-- [ ] `role` 参数不在内置角色列表中时，返回 error ToolResult，提示可用角色列表
-- [ ] 子任务完成后返回 `ToolResult(status="ok", output=最终回复文本)`
-- [ ] `dispatch_subagent` 已在 `app.py` 的 `_build_registry()` 中注册，`current_depth` 初始值为 0
-- [ ] tool schema 中 `role` 为可选 enum 字段，`max_steps` 默认值 20
+- [x] `dispatch_subagent(goal, role?, context?, max_steps?)` 工具注册到 ToolRegistry
+- [x] `make_handler(llm_client, registry, config, current_depth, on_subagent_token?, on_subagent_tool_start?, on_subagent_tool_end?)` 工厂函数
+- [x] `role` 参数不在内置角色列表中时，返回 error ToolResult，提示可用角色列表
+- [x] 子任务完成后返回 `ToolResult(status="ok", output=最终回复文本)`
+- [x] `dispatch_subagent` 已在 `app.py` 的 `_build_registry()` 中注册，`current_depth` 初始值为 0
+- [x] tool schema 中 `role` 为可选 enum 字段，`max_steps` 默认值 20
 
 ---
 
@@ -479,11 +479,11 @@
 **目标**：子 agent 的运行过程在 TUI 中以缩进形式展示，与主 agent 输出可视区分。
 
 **AC**：
-- [ ] `dispatch_subagent` 工具开始时渲染折叠头：`▶ dispatch_subagent(role="{role}", goal="{goal[:40]}...")`
-- [ ] 子 agent 运行期间的 token 输出前缀 `"  │ "`，颜色使用 `dim`（灰色调）
-- [ ] 子 agent 的工具调用折叠头同样加 `"  │ "` 前缀
-- [ ] 子 agent 完成后在折叠头追加 `✓`（成功）或 `✗`（失败/超步数）
-- [ ] `app.py` 中构造 `dispatch_subagent` handler 时注入带缩进前缀的 `on_subagent_output` 回调
+- [x] `dispatch_subagent` 工具开始时渲染折叠头：`▶ dispatch_subagent(role="{role}", goal="{goal[:40]}...")`
+- [x] 子 agent 运行期间的 token 输出前缀 `"  │ "`；超出终端宽度时手动折行并重新加前缀，续行同样带竖线
+- [x] 子 agent 的工具调用折叠头同样加 `"  │ "` 前缀
+- [x] 子 agent 完成后输出 `── 子 agent 执行完毕 ✓/✗` 单行标记，不打印完整结果 Panel（内容已流式渲染）
+- [x] `app.py` 中构造 `dispatch_subagent` handler 时注入带缩进前缀的 `on_subagent_token/tool_start/tool_end` 回调；`_on_tool_end` 包装函数在完成时先调用 `flush()` 补换行再打印标记
 
 **实现要点**：不需要实现交互式展开/折叠。回调注入模式与现有 `on_tool_start/on_tool_end` 一致，改动集中在 `app.py` 的 handler 构造处。
 
