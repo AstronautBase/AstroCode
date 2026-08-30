@@ -1,0 +1,352 @@
+# AstroCode 再设计规格文档
+
+**日期**：2026-08-30  
+**状态**：待实现  
+**范围**：WorkingMemory 事件模型 + AgentLoop 注入 + Plan schema 扩展 + Subagent 隔离修复 + ask 模式 diff 预览
+
+---
+
+## 背景与目标
+
+AstroCode 已完成全部 34 个基础 ticket，具备完整的 coding agent 骨架。当前设计叙事是：
+
+> 控制平面（ToolExecutor 权限门）与执行平面（工具本地执行）分离，LLM 只提出意图，系统决定是否执行。
+
+但目前缺乏"**结果感知**"：LLM 不知道改了哪些文件、测试是否通过、用户批准了什么。WorkingMemory 的 `completed_steps` 只是工具调用字符串列表，`key_decisions` 从不被填充。
+
+**再设计目标**：升级为"**有状态感知的 coding agent**"——LLM 在每一步都能从 system prompt 中读到：已修改文件、最新测试状态、失败尝试、用户决策记录。
+
+---
+
+## 模块 1：WorkingMemory 事件模型
+
+### 1.1 现状
+
+```python
+@dataclass
+class WorkingMemory:
+    current_goal: str = ""
+    completed_steps: list[str]   # "edit_file(foo.py)" — 没有语义
+    key_decisions: list[str]     # 永远为空
+    failed_attempts: list[str]   # "bash(pytest)" — 没有结构
+    todo_items: list[dict]
+    full_summary: str
+```
+
+### 1.2 新结构
+
+```python
+@dataclass
+class WorkingEvent:
+    type: str    # 见 1.3 事件类型表
+    data: dict   # 事件特定数据
+
+@dataclass
+class WorkingMemory:
+    current_goal: str = ""
+    events: list[WorkingEvent] = field(default_factory=list)  # 上限 _MAX_EVENTS=50
+    todo_items: list[dict] = field(default_factory=list)
+    full_summary: str = ""
+```
+
+删除 `completed_steps`、`key_decisions`、`failed_attempts` 三个字段，改为从 `events` 派生。
+
+### 1.3 事件类型
+
+| 类型常量 | 触发条件 | data 字段 |
+|---------|---------|-----------|
+| `FILE_READ` | `read_file` 成功 | `{"path": str}` |
+| `FILE_CHANGED` | `write_file` / `edit_file` 成功 | `{"path": str}` |
+| `CMD_EXECUTED` | `bash` 成功，非测试命令 | `{"cmd": str, "exit_code": int}` |
+| `TEST_PASSED` | `bash` 成功，测试命令，exit_code==0 | `{"cmd": str, "summary": str}` |
+| `TEST_FAILED` | `bash` 完成，测试命令，exit_code!=0 | `{"cmd": str, "summary": str}` |
+| `PLAN_STEP_DONE` | 计划步骤标记完成 | `{"step_id": int, "desc": str}` |
+| `PLAN_STEP_FAILED` | 计划步骤标记失败 | `{"step_id": int, "desc": str, "reason": str}` |
+| `USER_APPROVED` | ask 模式用户批准执行 | `{"action": str}` |
+| `USER_REJECTED` | ask 模式用户拒绝执行 | `{"action": str}` |
+
+**测试命令检测**：
+
+```python
+_TEST_PATTERNS = frozenset({"pytest", "python -m pytest", "unittest", "npm test", "cargo test", "go test", "make test"})
+
+def _is_test_command(cmd: str) -> bool:
+    return any(p in cmd for p in _TEST_PATTERNS)
+```
+
+**事件上限**：events 超过 `_MAX_EVENTS=50` 时，丢弃最旧的（保留最近 50 条），与原有 `_MAX_ITEMS=20` 逻辑一致。
+
+### 1.4 派生方法
+
+```python
+def modified_files(self) -> list[str]:
+    """去重、有序的已修改文件路径（FILE_CHANGED 事件）。"""
+    seen, result = set(), []
+    for e in self.events:
+        if e.type == "FILE_CHANGED":
+            p = e.data.get("path", "")
+            if p and p not in seen:
+                seen.add(p)
+                result.append(p)
+    return result
+
+def last_test_result(self) -> WorkingEvent | None:
+    """最后一条 TEST_PASSED 或 TEST_FAILED 事件。"""
+    for e in reversed(self.events):
+        if e.type in ("TEST_PASSED", "TEST_FAILED"):
+            return e
+    return None
+
+def failed_attempts(self) -> list[WorkingEvent]:
+    """最近 5 条失败事件（TEST_FAILED + PLAN_STEP_FAILED）。"""
+    fails = [e for e in self.events if e.type in ("TEST_FAILED", "PLAN_STEP_FAILED")]
+    return fails[-5:]
+
+def key_decisions(self) -> list[WorkingEvent]:
+    """最近 5 条用户决策（USER_APPROVED + USER_REJECTED）。"""
+    decisions = [e for e in self.events if e.type in ("USER_APPROVED", "USER_REJECTED")]
+    return decisions[-5:]
+```
+
+### 1.5 update() 签名不变
+
+```python
+def update(self, tool_name: str, tool_args: dict, result: ToolResult) -> None:
+```
+
+调用方（`AgentLoop._execute_tool_calls`）无需修改。内部按 tool_name 和 result 分发到对应事件。
+
+### 1.6 to_system_prompt_section() 新输出
+
+```
+## 工作记忆
+
+当前目标：为 executor.py 添加 diff 预览
+
+已修改文件：
+- agent/tools/executor.py
+- agent/memory/working_memory.py
+
+测试状态：✓ pytest tests/ — 通过（15 个测试，0.3s）
+[或] ✗ pytest tests/test_foo.py — 失败（最后 3 行输出）
+
+关键决策（最近 3 条）：
+- [批准] edit_file(agent/core/loop.py)
+- [拒绝] bash(rm -rf logs/)
+
+失败尝试（最近 3 条）：
+- pytest tests/test_memory.py — AssertionError: WorkingMemory.events
+```
+
+### 1.7 序列化兼容性
+
+`WorkingEvent` 为 dataclass，可通过 `dataclasses.asdict()` 序列化为 dict。Session JSON 中旧格式（含 `completed_steps` 等字段）反序列化时，`Session.from_dict()` 检测到无 `events` 字段时返回空 `WorkingMemory`，不报错。
+
+---
+
+## 模块 2：AgentLoop 事件注入点
+
+### 2.1 loop.py 修改范围
+
+`_execute_tool_calls()` 不需要修改——它调用 `working_memory.update(tool_name, args, result)`，这个签名保持不变。
+
+### 2.2 executor.py 注入 USER_APPROVED / USER_REJECTED
+
+`ToolExecutor.execute()` 在触发确认回调后，需要通知 WorkingMemory。由于 `ToolExecutor` 不持有 WorkingMemory 的引用，通过新增回调参数实现：
+
+**方案**：`ToolExecutor.__init__` 增加可选参数 `on_decision: Callable[[str, str], None] | None = None`，在用户批准或拒绝后调用 `on_decision("approved"/"rejected", action_summary)`。
+
+`AgentLoop` 在构造 `ToolExecutor` 时注入：
+
+```python
+self.executor = ToolExecutor(
+    registry=self.registry,
+    state=self.state,
+    on_decision=lambda verdict, action: self.working_memory.emit(
+        "USER_APPROVED" if verdict == "approved" else "USER_REJECTED",
+        {"action": action}
+    )
+)
+```
+
+`WorkingMemory.emit()` 为新增的公开直接注入方法（不经过 `update()`，供外部直接发布事件）：
+
+```python
+def emit(self, event_type: str, data: dict) -> None:
+    """直接发布一个事件（不经过 update() 的工具调用分发逻辑）。"""
+    self.events.append(WorkingEvent(type=event_type, data=data))
+    if len(self.events) > _MAX_EVENTS:
+        self.events = self.events[-_MAX_EVENTS:]
+```
+
+`update()` 内部也调用 `emit()` 完成事件写入，两者共享同一写入路径。
+
+---
+
+## 模块 3：Plan Schema 扩展
+
+### 3.1 Plan step 新增可选字段
+
+```json
+{
+  "id": 1,
+  "desc": "为 parser.py 增加非法输入测试",
+  "verify": "pytest tests/test_parser.py -q",
+  "success_criteria": "新增测试全部通过",
+  "status": "pending"
+}
+```
+
+`verify` 和 `success_criteria` 均为可选字符串，默认为 `None`。
+
+### 3.2 Planner system prompt 更新
+
+在 `PLAN_SYSTEM` 中增加：
+
+```
+步骤中可以包含可选字段：
+- "verify": 验证该步骤完成的 bash 命令（如 "pytest tests/test_foo.py -q"）
+- "success_criteria": 人类可读的成功标准描述
+建议为涉及代码修改的步骤填写 verify 字段。
+```
+
+### 3.3 PlanTracker 新增方法
+
+```python
+def current_step_verify(self) -> str | None:
+    """返回当前步骤的 verify 命令，无则返回 None。"""
+    step = self.current_step()
+    return step.get("verify") if step else None
+```
+
+`prompt_builder.py` 中计划进度部分展示当前步骤的 verify 命令（若有），提示 LLM 执行验证。
+
+### 3.4 不自动执行 verify
+
+`verify` 字段是**提示性**的，不由系统强制执行。LLM 在 system prompt 中看到当前步骤有 verify 命令，自然倾向于调用 bash 运行它。执行结果进入 WorkingMemory 事件模型（TEST_PASSED / TEST_FAILED），形成闭环。
+
+---
+
+## 模块 4：Subagent todo 隔离
+
+### 4.1 现状问题
+
+`todo_write` handler 是绑定父 agent `state.todo_items` 的闭包。子 agent 调用 `todo_write` 时，直接修改父 agent 的 todo 列表，违反"隔离的执行上下文"设计目标。
+
+### 4.2 修复方案
+
+`SubagentRunner` 构建子注册表时，用本地 todo 列表**替换**（而非继承）`todo_write` handler：
+
+```python
+# agent/subagent/runner.py
+
+def _build_child_registry(self) -> ToolRegistry:
+    child = self.registry.without("dispatch_subagent")
+    local_todos: list[dict] = []
+    # 重新注册 todo_write，绑定本地状态
+    # ToolRegistry.replace() 若不存在则需新增（先 without 再 register 也可）
+    from agent.tools.todo_write import SCHEMA as TODO_SCHEMA, make_handler
+    child = child.without("todo_write")
+    child.register("todo_write", make_handler(local_todos), TODO_SCHEMA)
+    return child
+```
+
+`todo_write.py` 中将 handler 工厂函数 `make_handler(todo_items)` 提取为公开 API（目前可能是闭包，需要重构为可复用的工厂）。
+
+### 4.3 子 agent 结果回传
+
+子 agent 的 todo 操作对父 agent 不可见，结果仅通过 `ToolResult.output` 字符串返回。父 agent 自行决定是否将子任务结果合并进自身状态。这明确了语义：子 agent 是**委托执行**，不是**共享状态**。
+
+---
+
+## 模块 5：ask 模式 diff 预览
+
+### 5.1 现状
+
+`ToolExecutor` 在 ask 模式下展示：`工具名 + 参数摘要`，用户不知道文件会怎么变。
+
+### 5.2 新设计
+
+`write_file` / `edit_file` 在询问用户前，生成 unified diff 插入确认消息：
+
+**`edit_file`**（old_string → new_string，无需读文件）：
+
+```python
+import difflib
+diff_lines = list(difflib.unified_diff(
+    old_string.splitlines(keepends=True),
+    new_string.splitlines(keepends=True),
+    fromfile="before",
+    tofile="after",
+    n=2  # 上下文行数
+))
+diff_preview = "".join(diff_lines[:20])  # 最多展示 20 行 diff
+```
+
+**`write_file`**（若文件已存在，读取当前内容做对比；新文件显示行数）：
+
+```python
+if path.exists():
+    old_content = path.read_text(encoding="utf-8", errors="replace")
+    # 同上生成 diff
+else:
+    diff_preview = f"[新建文件，共 {content.count(chr(10)) + 1} 行]"
+```
+
+确认消息格式：
+
+```
+[edit_file] agent/tools/executor.py
+
+  --- before
+  +++ after
+  @@ -45,6 +45,7 @@
+  -    if state.mode == Mode.ASK:
+  +    if state.mode in (Mode.ASK, Mode.PLAN):
+
+执行此操作？[y/n/a(始终)]
+```
+
+### 5.3 实现位置
+
+`executor.py` 的 `_build_confirm_message(tool_name, args)` 方法（当前可能是内联逻辑）提取为独立方法，`edit_file` / `write_file` 分支生成 diff。
+
+**依赖**：`difflib`（标准库），无新依赖。
+
+---
+
+## 实现顺序与依赖关系
+
+```
+1. working_memory.py  (WorkingEvent + 新结构 + 派生方法)
+2. executor.py        (on_decision 回调 + diff 预览)
+3. loop.py            (ToolExecutor 构造注入 on_decision)
+4. subagent/runner.py (本地 todo + _build_child_registry)
+5. todo_write.py      (提取 make_handler 工厂)
+6. plan/planner.py    (PLAN_SYSTEM + Plan step schema)
+7. plan/tracker.py    (current_step_verify)
+8. memory/prompt_builder.py (展示 verify 命令)
+9. tests/ 更新        (test_compressor.py + test_skill_system.py)
+```
+
+第 1 步是其他所有步骤的基础，必须先完成并通过测试。
+
+---
+
+## 不在本次范围内
+
+- session.py 检查点保存（SessionStore.save() 在每次工具执行后调用）——复杂度高，风险大，留待后续
+- executor.py `shell=True` 安全性——不在本次范围
+- 统一操作风险模型（read=safe, write=medium, bash=depends）——设计合理但实现量大
+- 面试用评测表——使用文档任务，不是代码任务
+
+---
+
+## 成功标准
+
+1. `pytest` 全部通过（当前 177 passed，不得减少）
+2. `WorkingMemory.events` 序列化后可通过 Session JSON 往返
+3. `to_system_prompt_section()` 输出包含 modified_files、test_result、key_decisions
+4. ask 模式下 write_file/edit_file 显示 diff 而非裸参数
+5. 子 agent 调用 todo_write 后，父 agent 的 todo_items 不变
+6. Plan 步骤 JSON 可以包含 `verify` 和 `success_criteria` 可选字段
