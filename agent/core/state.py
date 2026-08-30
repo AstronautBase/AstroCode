@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:
+    from agent.plan.tracker import PlanTracker
 
 
 class Mode(Enum):
@@ -30,6 +33,8 @@ class AgentState:
     current_plan: Optional[dict] = None
     # todo 列表，每项格式：{"id": int, "text": str, "done": bool}
     todo_items: list[dict] = field(default_factory=list)
+    # plan 模式运行时持有活跃 PlanTracker；loop 内工具通过此字段访问
+    current_tracker: "PlanTracker | None" = field(default=None, repr=False)
 
     def set_mode(self, mode: Mode) -> None:
         self.mode = mode
