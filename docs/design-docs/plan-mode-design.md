@@ -11,16 +11,19 @@ Plan 模式是 AstroCode 三模式系统中最结构化的执行方式。用户�
 ```
 AgentState.mode == PLAN
     ↓
-app.py: _handle_plan_mode(user_input, ...)
-    ├── Planner.generate() → Plan
-    ├── renderer.render_plan(plan)  
+app.py: _handle_plan_mode(user_input)
+    ├── Planner.generate() → (Plan, Path)
+    ├── renderer.render_plan(plan)
     ├── 用户审批（y/n/e）
-    │   └── 'e': $EDITOR 编辑 → JSON 重新解析
-    └── 执行循环
-        ├── PlanTracker.start_step()
-        ├── AgentLoop.run(step.desc)
-        └── PlanTracker.complete_step() / fail_step()
-                └── on_update → renderer.render_plan()（实时刷新）
+    │   └── 'e': $EDITOR 编辑 → Markdown 重新解析
+    ├── working_memory.reset_for_task()
+    ├── PlanTracker(plan, on_update=renderer.render_plan)
+    │       └── state.current_tracker = tracker
+    └── loop.run(plan_msg)          ← 单次调用，内部多轮 LLM
+            ├── model → complete_step(1, "success")
+            │       └── tracker.advance(1) → on_update（一次渲染）
+            ├── model → complete_step(2, "success")
+            └── model → 无 tool_call → 退出
 ```
 
 ---
@@ -36,7 +39,7 @@ app.py: _handle_plan_mode(user_input, ...)
 ```python
 class Planner:
     def __init__(self, llm_client: LLMClient)
-    def generate(self, user_request: str, messages: list[dict]) -> Plan
+    def generate(self, user_request: str, messages: list[dict]) -> tuple[Plan, Path]
 ```
 
 ### Plan 数据结构
@@ -142,58 +145,72 @@ pending ──→ running ──→ done
 
 PlanTracker 已在 `agent/plan/tracker.py` 完整实现。其核心方法：
 - `start_step(id)` → 设 running，触发 on_update
-- `complete_step(id)` → 设 done，触发 on_update  
+- `complete_step(id)` → 设 done，触发 on_update
 - `fail_step(id)` → 设 failed，触发 on_update
+- `advance(step_id, status)` → 原子性推进：设 step_id 状态，设下一个 pending 为 running，触发一次 on_update（单次渲染）
 - `current_step()` → 返回第一个 pending 步骤
 - `is_complete()` → 所有步骤 done 或 failed
 
-### 执行循环设计
+### 单次 run 执行设计
+
+整个计划作为一次 `loop.run()` 调用，内部多轮 LLM 调用，模型通过 `complete_step` 工具显式推进步骤。
 
 ```python
-tracker = PlanTracker(plan, on_update=renderer.render_plan)
+# 挂载 PlanTracker 到 state，工具通过 state.current_tracker 访问
+tracker = PlanTracker(plan, plan_path=plan_path, on_update=renderer.render_plan)
+state.current_tracker = tracker
 state.current_plan = plan.to_dict()
 
-while not tracker.is_complete():
-    step = tracker.current_step()
-    if step is None:
-        break
-    
-    tracker.start_step(step["id"])
-    
-    # 执行该步骤：注入步骤描述作为用户输入
-    result = loop.run(f"[步骤 {step['id']}] {step['desc']}")
-    
-    # 判断步骤是否成功
-    if "最大步骤数" in result:
-        tracker.fail_step(step["id"])
-        # 注入失败信息，让模型决定是否继续
-        loop.messages.append({
-            "role": "user",
-            "content": f"步骤 {step['id']} 执行超过最大步骤数: {result}\n请决定是否继续后续步骤。"
-        })
-    else:
-        tracker.complete_step(step["id"])
+# 启动第一步（渲染初始进度 ⚙1 ○2 ...）
+plan.steps[0]["status"] = "running"
+tracker.on_update(tracker.plan)
 
-state.current_plan = None
-renderer.print_status("计划执行完成")
+try:
+    loop.run(plan_msg)   # 单次调用，内部模型自主推进所有步骤
+finally:
+    state.current_tracker = None
+    state.current_plan = None
 ```
 
-### 步骤失败处理
+`PlanTracker.advance()` 原子性推进：
+1. 将 step_id 设为 status（done/failed）
+2. 将下一个 pending 步骤设为 running
+3. 调用 on_update 一次 → 单次 TUI 渲染
+4. 返回下一步 dict（全部完成时返回 None）
 
-当步骤失败后，错误信息以 `role: "user"` 注入 loop.messages，下一轮 LLM 调用时模型可见此错误，自行决定：
-- 跳过后续步骤（只回复文字说明）
-- 修改策略重试
-- 要求用户澄清
+### complete_step 工具
 
-这种设计将"失败恢复"的决策权保留给 LLM，符合 agent 的自主性原则。
+模型通过 `complete_step(step_id, status)` 工具显式标记步骤完成：
+- 调用 `tracker.advance(step_id, step_status)`
+- 写回 Markdown 文件
+- 同步 `state.current_plan` dict
+- 返回下一步描述给模型
 
-### 为什么逐步执行而不是一次执行？
+步骤失败时，模型调用 `complete_step(step_id, status="failed", note="原因")`，计划追踪器记录失败但继续执行后续步骤。
 
-**一次执行**：将整个计划注入 system prompt，一次 loop.run()。优点：简单。缺点：步骤状态无法实时更新（无法知道哪步在执行），失败定位困难。
+### system message 进度注入
 
-**逐步执行**：每步独立 loop.run()，PlanTracker 精确控制状态。优点：实时状态可视（☐→⚙→✓），失败隔离，符合 T-14 AC。缺点：每步 LLM 重新建立上下文（通过 messages 历史传递）。
+每轮 LLM 调用时，`build_system_prompt()` 从 `state.current_tracker` 读取最新步骤状态，注入进度段落：
 
-选择：**逐步执行**，符合 tickets AC 且用户体验更好。
+```
+## 当前计划进度（任务目标）
+  ✓ 步骤1: 安装依赖
+  → 步骤2: 修改 auth.py
+  ○ 步骤3: 更新测试
+```
+
+模型无需依赖记忆，每轮都能从 system message 看到最新进度。
+
+### 为什么单次 loop.run()？
+
+旧设计每步独立调用 `loop.run()`，导致：
+- 每步重置 `_verify_injected`，验证门对累积文件重复触发（跨步骤状态污染）
+- 每步注入新用户消息，上下文无谓膨胀
+
+新设计将整个计划作为一次 `loop.run()`：
+- `WorkingMemory` 跨步骤连续积累，任务结束统一验证
+- 模型通过 `complete_step` 工具显式推进，步骤边界清晰
+- system message 每轮重建，含 PlanTracker 实时进度
 
 ---
 
