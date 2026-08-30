@@ -153,3 +153,64 @@ class TestAgentLoop:
         tool_msgs = [m for m in loop.messages if m.get("role") == "tool"]
         assert len(tool_msgs) == 1
         assert "无效" in tool_msgs[0]["content"] or "error" in tool_msgs[0].get("content", "")
+
+
+class TestAgentLoopDecisionAndVerification:
+    def _make_loop_with_memory(self):
+        """返回 loop 和一个能记录事件的 WorkingMemory。"""
+        config = Config(
+            api_key="test", base_url="http://localhost",
+            model="test-model", max_steps=10,
+        )
+        state = AgentState(mode=Mode.AUTO)
+        registry = ToolRegistry()
+        loop = AgentLoop(config=config, state=state, registry=registry)
+        return loop
+
+    def test_record_decision_approved_emits_user_approved(self):
+        loop = self._make_loop_with_memory()
+        loop._record_decision("approved", "edit_file(foo.py)", "foo.py")
+        decisions = loop.working_memory.key_decisions()
+        assert len(decisions) == 1
+        assert decisions[0].type == "USER_APPROVED"
+
+    def test_record_decision_rejected_emits_user_rejected(self):
+        loop = self._make_loop_with_memory()
+        loop._record_decision("rejected", "bash(rm)", "rm")
+        decisions = loop.working_memory.key_decisions()
+        assert decisions[0].type == "USER_REJECTED"
+
+    def test_record_decision_trusted_emits_user_approved(self):
+        loop = self._make_loop_with_memory()
+        loop._record_decision("trusted", "bash(rm)", "rm")
+        decisions = loop.working_memory.key_decisions()
+        assert decisions[0].type == "USER_APPROVED"
+
+    def test_record_decision_cancelled_not_emitted_as_rejected(self):
+        """cancelled 不应记录为 USER_REJECTED（不同语义）。"""
+        loop = self._make_loop_with_memory()
+        loop._record_decision("cancelled", "bash(x)", "x")
+        # cancelled 不应产生 USER_APPROVED 或 USER_REJECTED 事件
+        decisions = loop.working_memory.key_decisions()
+        assert len(decisions) == 0
+
+    def test_needs_verification_false_when_no_changed_files(self):
+        loop = self._make_loop_with_memory()
+        assert not loop._needs_verification()
+
+    def test_needs_verification_false_when_already_passed(self):
+        loop = self._make_loop_with_memory()
+        loop.working_memory.emit("FILE_CHANGED", {"path": "a.py"})
+        loop.working_memory.verification_status = "passed"
+        assert not loop._needs_verification()
+
+    def test_needs_verification_true_when_changed_and_unknown(self):
+        loop = self._make_loop_with_memory()
+        loop.working_memory.emit("FILE_CHANGED", {"path": "a.py"})
+        assert loop._needs_verification()
+
+    def test_needs_verification_false_when_inject_already_done(self):
+        loop = self._make_loop_with_memory()
+        loop.working_memory.emit("FILE_CHANGED", {"path": "a.py"})
+        loop._verify_injected = True
+        assert not loop._needs_verification()

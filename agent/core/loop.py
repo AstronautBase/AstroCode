@@ -43,8 +43,13 @@ class AgentLoop:
         self.state = state
         self.registry = registry
         self.llm = llm_client if llm_client is not None else LLMClient(config)
-        self.executor = ToolExecutor(state, registry)
+        self.executor = ToolExecutor(
+            state=state,
+            registry=registry,
+            on_decision=self._record_decision,
+        )
         self.working_memory = WorkingMemory()
+        self._verify_injected: bool = False
         self.messages: list[dict] = []
         self.project_memory: str = ""
         self.skill_registry = skill_registry
@@ -60,6 +65,22 @@ class AgentLoop:
     def cancel(self) -> None:
         """请求取消当前执行轮次（由 TUI ESC 键触发）。"""
         self._cancel_event.set()
+
+    def _record_decision(self, verdict: str, action: str, scope: str) -> None:
+        """将 ToolExecutor 决策事件投影到 WorkingMemory。"""
+        if verdict in ("approved", "trusted"):
+            self.working_memory.emit("USER_APPROVED", {"action": action, "scope": scope})
+        elif verdict == "rejected":
+            self.working_memory.emit("USER_REJECTED", {"action": action, "scope": scope})
+        # "cancelled" 不记录为用户决策
+
+    def _needs_verification(self) -> bool:
+        """只有"有改动 且 未验证通过 且 未注入过"时才需要验证。"""
+        if self._verify_injected:
+            return False
+        if not self.working_memory.changed_files:
+            return False
+        return self.working_memory.verification_status not in ("passed", "skipped")
 
     def _build_system_message(self) -> dict | None:
         """构建当前轮次的 system message（每轮重建）。"""
@@ -180,6 +201,20 @@ class AgentLoop:
 
             if not tool_calls:
                 log.info("step=%d 无工具调用，循环终止。回复长度=%d", step, len(text))
+                # 验证门：有改动且未验证时，最多注入一次
+                if self._needs_verification():
+                    VERIFY_PROMPT = (
+                        "[系统验证要求]\n"
+                        "你已修改了以下文件：{files}。\n"
+                        "结束前请运行相关验证命令；如果项目没有可用测试，请明确说明。\n"
+                        "最终报告必须包含修改文件、验证命令、验证结果和未验证内容。"
+                    )
+                    files_str = ", ".join(self.working_memory.changed_files)
+                    verify_msg = VERIFY_PROMPT.format(files=files_str)
+                    self.messages.append({"role": "user", "content": verify_msg})
+                    self._verify_injected = True
+                    log.info("已注入验证要求，继续循环")
+                    continue  # 继续 while 循环
                 return text
 
             log.debug("step=%d 工具调用数=%d", step, len(tool_calls))

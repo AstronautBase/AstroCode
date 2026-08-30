@@ -525,6 +525,10 @@ class AstroApp:
                                 lambda c: c.print(f"[bold red]重试也失败了：{e2}[/bold red]")
                             )
             self.append_output("\n")
+            # 循环结束后附加完成摘要
+            summary = self._loop.working_memory.completion_summary()
+            if summary:
+                self.append_output("\n" + summary + "\n")
             await loop.run_in_executor(None, lambda: self._post_run_hooks(text))
         except SystemExit:
             self._pt_app.exit()
