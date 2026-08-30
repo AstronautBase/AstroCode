@@ -16,8 +16,20 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+_TEST_SCRIPT_KEYWORDS = frozenset({"test", "validate", "check", "verify", "spec"})
+
+
 def _is_test_command(cmd: str) -> bool:
-    return any(p in cmd for p in _TEST_PATTERNS)
+    if any(p in cmd for p in _TEST_PATTERNS):
+        return True
+    # python path/to/validate_or_test_script.py → 也视为测试命令
+    import re
+    m = re.search(r'python\S*\s+(\S+\.py)', cmd)
+    if m:
+        script_name = m.group(1).lower().replace("\\", "/").split("/")[-1]
+        if any(k in script_name for k in _TEST_SCRIPT_KEYWORDS):
+            return True
+    return False
 
 
 @dataclass
@@ -217,7 +229,12 @@ class WorkingMemory:
             icon = "✓" if st == "passed" else "✗"
             lines.append(f"\n测试结果：{icon} {cmd} — {summary[:100]}")
         else:
-            lines.append("\n⚠ 尚未运行测试")
+            # 有 CMD_EXECUTED 记录说明跑过命令，只是不是标准测试框架
+            ran_cmds = [e for e in self.events if e.type == "CMD_EXECUTED"]
+            if ran_cmds:
+                lines.append("\n验证状态：已执行验证命令（未检测到标准测试框架输出）")
+            else:
+                lines.append("\n⚠ 尚未运行验证命令")
 
         lines.append("─" * 47)
         return "\n".join(lines)
