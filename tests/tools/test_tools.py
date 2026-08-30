@@ -284,3 +284,44 @@ class TestTodoWrite:
         result = handler("list", None)
         assert result.status == "ok"
         assert "空" in result.output
+
+    def test_complete_by_integer_id(self):
+        """完成任务：通过整数字符串 ID"""
+        state = self._make_state()
+        handler = make_todo_handler(state)
+        handler("add", ["任务一"])
+        result = handler("complete", ["1"])
+        assert result.status == "ok"
+        assert "1" in result.output
+
+    def test_complete_by_full_text(self):
+        """完成任务：通过完整文本"""
+        state = self._make_state()
+        handler = make_todo_handler(state)
+        handler("add", ["搭建分层项目结构"])
+        result = handler("complete", ["搭建分层项目结构"])
+        assert result.status == "ok"
+
+    def test_complete_by_partial_text(self):
+        """完成任务：通过文本子串"""
+        state = self._make_state()
+        handler = make_todo_handler(state)
+        handler("add", ["搭建分层项目结构"])
+        result = handler("complete", ["搭建分层"])
+        assert result.status == "ok"
+
+    def test_remove_by_text(self):
+        """删除任务：通过文本"""
+        state = self._make_state()
+        handler = make_todo_handler(state)
+        handler("add", ["任务一"])
+        result = handler("remove", ["任务一"])
+        assert result.status == "ok"
+
+    def test_complete_no_match_returns_error(self):
+        """完成任务：无匹配时返回错误"""
+        state = self._make_state()
+        handler = make_todo_handler(state)
+        handler("add", ["任务一"])
+        result = handler("complete", ["完全不存在的任务描述xyz"])
+        assert result.status == "error"

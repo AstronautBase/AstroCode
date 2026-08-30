@@ -17,7 +17,7 @@ SCHEMA = {
             "items": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "add/complete/remove 时提供的任务描述或 ID 列表",
+                "description": "add 时为任务文本列表；complete/remove 时为 ID 列表（整数字符串）或任务文本（按子串匹配）",
             },
         },
         "required": ["action"],
@@ -41,6 +41,20 @@ def make_handler(store):
         def _set(v: list) -> None:
             store.clear()
             store.extend(v)
+
+    def _resolve_ids(items: list, todos: list) -> set[int]:
+        """将 items 解析为 todo ID 集合：先尝试整数转换，失败则按文本子串匹配。"""
+        ids: set[int] = set()
+        for item in items:
+            try:
+                ids.add(int(item))
+            except (ValueError, TypeError):
+                text = str(item).strip()
+                for t in todos:
+                    if text in t["text"]:
+                        ids.add(t["id"])
+                        break
+        return ids
 
     def _list_todos(_items: list | None) -> ToolResult:
         todos = _get()
@@ -68,7 +82,7 @@ def make_handler(store):
         if not items:
             return ToolResult(status="error", output="", error="complete 操作需要提供 items（ID 列表）")
         todos = _get()
-        ids = {int(i) for i in items}
+        ids = _resolve_ids(items, todos)
         completed = []
         for t in todos:
             if t["id"] in ids:
@@ -82,7 +96,7 @@ def make_handler(store):
         if not items:
             return ToolResult(status="error", output="", error="remove 操作需要提供 items（ID 列表）")
         todos = _get()
-        ids = {int(i) for i in items}
+        ids = _resolve_ids(items, todos)
         before = len(todos)
         _set([t for t in todos if t["id"] not in ids])
         removed = before - len(_get())
