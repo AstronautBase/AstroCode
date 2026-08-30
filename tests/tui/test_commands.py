@@ -196,7 +196,7 @@ class TestSessionsCommand:
         from agent.memory.working_memory import WorkingMemory
         session = Session()
         session.messages = [{"role": "user", "content": "hello"}]
-        session.working_memory = WorkingMemory(completed_steps=["done"])
+        session.working_memory = WorkingMemory(current_goal="done")
         session.trusted_commands = ["rm"]
         store = MagicMock()
         store.load.return_value = session

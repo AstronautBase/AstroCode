@@ -72,12 +72,10 @@ def test_compress_small_messages_below_threshold_still_works():
 
 
 def test_compress_preserves_existing_working_memory_fields():
-    """压缩后 working_memory 的 completed_steps 等字段应保留。"""
+    """压缩后 working_memory 的 current_goal 等字段应保留。"""
     msgs = make_messages(15)
     wm = WorkingMemory()
-    wm.completed_steps = ["step1", "step2"]
     wm.current_goal = "my goal"
     llm = make_llm("new summary")
     _, updated_wm = compress(msgs, wm, llm)
-    assert updated_wm.completed_steps == ["step1", "step2"]
     assert updated_wm.current_goal == "my goal"

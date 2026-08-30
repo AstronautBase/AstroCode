@@ -117,5 +117,5 @@ class SessionStore:
         wm_data = data.pop("working_memory", {})
         fields = {k: v for k, v in data.items() if k in Session.__dataclass_fields__}
         session = Session(**fields)
-        session.working_memory = WorkingMemory(**{k: v for k, v in wm_data.items() if k in WorkingMemory.__dataclass_fields__})
+        session.working_memory = WorkingMemory.from_dict(wm_data)
         return session

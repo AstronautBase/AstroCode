@@ -42,12 +42,10 @@ def test_save_and_load_roundtrip(store):
 
 def test_load_working_memory_roundtrip(store):
     session = make_session()
-    session.working_memory.completed_steps = ["step1"]
     session.working_memory.full_summary = "摘要内容"
     store.save(session)
 
     loaded = store.load(session.id)
-    assert loaded.working_memory.completed_steps == ["step1"]
     assert loaded.working_memory.full_summary == "摘要内容"
 
 
