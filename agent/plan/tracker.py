@@ -29,6 +29,18 @@ class PlanTracker:
     def fail_step(self, step_id: int) -> None:
         self._set_status(step_id, "failed")
 
+    def advance(self, step_id: int, status: StepStatus = "done") -> dict | None:
+        """原子性：将 step_id 设为 status，将下一个 pending 步骤设为 running，触发一次 on_update。"""
+        for step in self.plan.steps:
+            if step["id"] == step_id:
+                step["status"] = status
+                break
+        nxt = self.current_step()  # 第一个仍为 pending 的步骤
+        if nxt:
+            nxt["status"] = "running"
+        self.on_update(self.plan)
+        return nxt
+
     def _set_status(self, step_id: int, status: StepStatus) -> None:
         for step in self.plan.steps:
             if step["id"] == step_id:

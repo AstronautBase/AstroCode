@@ -75,6 +75,37 @@ class TestPlanTracker:
         tracker.complete_step(1)
         assert updates == ["running", "done"]
 
+    def test_advance_completes_step_and_starts_next(self):
+        plan = _make_plan(3)
+        tracker = PlanTracker(plan)
+        nxt = tracker.advance(1)
+        assert plan.steps[0]["status"] == "done"
+        assert plan.steps[1]["status"] == "running"
+        assert nxt is not None
+        assert nxt["id"] == 2
+
+    def test_advance_returns_none_when_last_step(self):
+        plan = _make_plan(1)
+        tracker = PlanTracker(plan)
+        nxt = tracker.advance(1)
+        assert plan.steps[0]["status"] == "done"
+        assert nxt is None
+
+    def test_advance_failed_status_marks_failed(self):
+        plan = _make_plan(2)
+        tracker = PlanTracker(plan)
+        nxt = tracker.advance(1, "failed")
+        assert plan.steps[0]["status"] == "failed"
+        assert plan.steps[1]["status"] == "running"
+        assert nxt["id"] == 2
+
+    def test_advance_calls_on_update_exactly_once(self):
+        plan = _make_plan(2)
+        call_count = []
+        tracker = PlanTracker(plan, on_update=lambda p: call_count.append(1))
+        tracker.advance(1)
+        assert len(call_count) == 1
+
 
 class TestPlanExecutionLogic:
     """模拟 app.py 中的步骤失败判定逻辑，不依赖 TUI 层。"""
