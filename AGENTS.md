@@ -46,6 +46,7 @@ AstroCode/
 │   │   ├── list_dir.py
 │   │   ├── todo_write.py
 │   │   ├── load_skill.py       ← 加载指定 skill 的完整 prompt 内容
+│   │   ├── file_change_preview.py ← ask 模式文件级 unified diff 预览
 │   │   └── dispatch_subagent.py ← 派发子任务给独立 SubagentRunner
 │   ├── memory/
 │   │   ├── working_memory.py  ← L2 工作记忆，每次工具调用后增量更新
@@ -58,6 +59,8 @@ AstroCode/
 │   │   ├── loader.py       ← SkillLoader：扫描目录，解析 SKILL.md frontmatter
 │   │   ├── registry.py     ← SkillRegistry：index + 按需加载 + 缓存
 │   │   └── builtins.py     ← 内置 skill（commit/review/test/refactor）
+│   ├── verification/
+│   │   └── verifier.py     ← Verifier：根据修改文件选择验证命令并返回 VerificationResult
 │   ├── subagent/
 │   │   ├── runner.py       ← SubagentRunner：嵌套 AgentLoop，MAX_DEPTH=2
 │   │   └── roles.py        ← 内置角色模板（code_review/test_writer 等）
@@ -84,14 +87,31 @@ AstroCode/
 | 模式 | 行为 |
 |------|------|
 | `auto`（默认） | 自由执行；危险 bash 命令触发分级确认 |
-| `plan` | 先 LLM 生成 JSON 计划 → 用户 Y/N/E 审批 → 执行 |
-| `ask` | 每个写操作/bash 执行前逐一询问 |
+| `plan` | LLM 生成 Markdown 计划文件（`docs/plans/PLAN_*.md`）→ 用户 `[y/e/n]` 审批 → PlanTracker 逐步执行；步骤完成时写回 Markdown checkbox |
+| `ask` | 每个写操作/bash 执行前逐一询问；write_file/edit_file 展示完整文件级 unified diff 预览 |
 
 > ⚠️ **注意**：plan 模式执行阶段 `state.mode` 仍为 `PLAN`，不会自动变为 `AUTO`。
 > 在 ToolExecutor 或其他权限门中新增检查时，危险操作的条件必须同时覆盖 `AUTO` 和 `PLAN`，
 > 否则已审批的计划步骤将绕过权限检查。
 
 切换：`/mode [ask|plan|auto]` 或 **Shift+Tab**
+
+### WorkingMemory 事件模型（2026-08-30）
+
+`WorkingMemory` 从平面字段列表改为事件日志（`events: list[WorkingEvent]`）加派生快照（`changed_files`、`verification_status`、`last_test`）。事件上限 50 条，淘汰时快照不丢失。`update()` 签名不变，兼容旧调用方。旧 JSON Session 格式通过 `from_dict()` 自动迁移。
+
+### Verifier / FileChangePreview 模块
+
+- `agent/verification/verifier.py`：根据修改文件和项目特征选择验证命令，运行并返回 `VerificationResult`。
+- `agent/tools/file_change_preview.py`：计算完整文件级 unified diff，供 ask 模式展示真实变更预览。
+
+### Plan 模式 Markdown 文件（2026-08-30）
+
+`Planner.generate()` 返回 `(Plan, Path)` 而非单个 `Plan`。Markdown 文件是用户可读可编辑的制品；`PlanTracker` 是步骤状态权威，步骤完成时通过 `write_markdown()` 写回文件 checkbox。
+
+### Subagent todo 隔离（2026-08-30）
+
+`SubagentRunner` 为子 agent 注册独立的 `local_todos: list[dict]` 作为 `todo_write` handler 的 store，不再共享父级 `AgentState.todo_items`。子 agent 仍与父 agent 共享工作目录和文件工具，涉及写文件的操作仍经由父级权限回调。
 
 ### 三层记忆
 
