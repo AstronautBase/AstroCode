@@ -55,8 +55,11 @@ class Verifier:
                     f"检测到 {indicator}",
                 )
 
-        # 有 Python 文件但无 pytest → 语法检查
-        py_files = [f for f in (changed_files or []) if Path(f).suffix == ".py"]
+        # 有 Python 文件但无 pytest → 语法检查（只对实际存在的文件）
+        py_files = [
+            f for f in (changed_files or [])
+            if Path(f).suffix == ".py" and (cwd / f).exists()
+        ]
         if py_files:
             targets = " ".join(py_files[:10])  # 最多 10 个文件
             return VerificationPlan(

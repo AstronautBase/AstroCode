@@ -78,6 +78,9 @@ class AgentLoop:
         """有改动且当前 revision 未被验证过时返回 True。"""
         if self._verify_injected:
             return False
+        if self.state.mode == Mode.PLAN:
+            # plan 模式由步骤自身管理验证，不再重复触发
+            return False
         if not self.working_memory.changed_files:
             return False
         return self.working_memory.verified_revision < self.working_memory.current_revision

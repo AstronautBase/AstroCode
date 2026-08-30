@@ -30,4 +30,5 @@ htmlcov/
 .pytest_cache/
 
 docs/reference/
+docs/plans/
 .superpowers/

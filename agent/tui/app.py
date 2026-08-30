@@ -673,7 +673,8 @@ class AstroApp:
             "（系统注入）：计划已确认，正在执行中。请按步骤顺序执行，"
             "完成每个步骤后立即调用 complete_step(step_id, status) 工具推进计划。"
             "遇到无法完成的步骤，调用 complete_step(step_id, status='failed', note='原因')。"
-            "不要跳步或提前执行后续步骤。"
+            "不要跳步或提前执行后续步骤。\n"
+            "验证说明：如果涉及了代码修改，最后需要进行必要的测试与验证"
         )
         self._loop.messages.append({"role": "system", "content": plan_inject})
 
