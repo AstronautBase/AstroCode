@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
 from agent.core.state import AgentState, Mode
@@ -34,6 +34,7 @@ class ToolResult:
     status: str       # "ok" | "error"
     output: str       # 正常输出内容（含 stderr/exit_code）
     error: str = ""   # 错误描述（status=="error" 时非空）
+    metadata: dict = field(default_factory=dict)  # 结构化元数据（如验证结果）
 
     def to_tool_message(self, tool_call_id: str) -> dict:
         if self.status == "ok":

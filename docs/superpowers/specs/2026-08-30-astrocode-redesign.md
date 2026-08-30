@@ -33,23 +33,30 @@ class WorkingMemory:
     full_summary: str
 ```
 
-### 1.2 新结构
+### 1.2 新结构：事件日志 + 派生快照
 
 ```python
 @dataclass
 class WorkingEvent:
+    seq: int
+    timestamp: str
     type: str    # 见 1.3 事件类型表
-    data: dict   # 事件特定数据
+    data: dict   # 事件特定数据，禁止放入完整文件内容或大段命令输出
 
 @dataclass
 class WorkingMemory:
     current_goal: str = ""
-    events: list[WorkingEvent] = field(default_factory=list)  # 上限 _MAX_EVENTS=50
+    events: list[WorkingEvent] = field(default_factory=list)  # 只保留最近事件
+    changed_files: list[str] = field(default_factory=list)    # 持久化快照，不能随事件淘汰
+    verification_status: str = "unknown"                      # passed/failed/skipped/unavailable/unknown
+    last_test: dict | None = None                              # 最后一次验证结果快照
     todo_items: list[dict] = field(default_factory=list)
     full_summary: str = ""
 ```
 
-删除 `completed_steps`、`key_decisions`、`failed_attempts` 三个字段，改为从 `events` 派生。
+`events` 是事实记录；`changed_files`、`verification_status` 和 `last_test` 是从事件投影出的当前状态。
+事件达到上限后可以淘汰旧事件，但不能因此丢失快照中的已修改文件和最后验证结果。
+原有 `completed_steps`、`key_decisions`、`failed_attempts` 不再作为内部存储字段，改为派生方法，必要时保留兼容属性。
 
 ### 1.3 事件类型
 
@@ -60,10 +67,11 @@ class WorkingMemory:
 | `CMD_EXECUTED` | `bash` 成功，非测试命令 | `{"cmd": str, "exit_code": int}` |
 | `TEST_PASSED` | `bash` 成功，测试命令，exit_code==0 | `{"cmd": str, "summary": str}` |
 | `TEST_FAILED` | `bash` 完成，测试命令，exit_code!=0 | `{"cmd": str, "summary": str}` |
-| `USER_APPROVED` | ask 模式用户批准执行 | `{"action": str}` |
-| `USER_REJECTED` | ask 模式用户拒绝执行 | `{"action": str}` |
+| `TOOL_FAILED` | 任意工具返回 error（测试命令除外） | `{"tool": str, "summary": str}` |
+| `USER_APPROVED` | 任意需要确认的操作获用户批准 | `{"action": str, "scope": str}` |
+| `USER_REJECTED` | 任意需要确认的操作被用户拒绝 | `{"action": str, "scope": str}` |
 
-> `PLAN_STEP_DONE` / `PLAN_STEP_FAILED` 不再需要：计划文件 `- [x]` 本身即进度状态，FILE_CHANGED 事件已覆盖文件更新记录。
+> 计划步骤状态仍由 `PlanTracker` 维护，不由 `FILE_CHANGED` 或 LLM 修改 checkbox 推断。计划步骤的完成/失败是执行状态，不是文件事件。
 
 **测试命令检测**：
 
@@ -74,32 +82,30 @@ def _is_test_command(cmd: str) -> bool:
     return any(p in cmd for p in _TEST_PATTERNS)
 ```
 
-**事件上限**：events 超过 `_MAX_EVENTS=50` 时，丢弃最旧的（保留最近 50 条），与原有 `_MAX_ITEMS=20` 逻辑一致。
+**事件上限**：events 超过 `_MAX_EVENTS=50` 时丢弃最旧事件；所有重要的当前状态必须同时写入快照字段。
 
 ### 1.4 派生方法
 
 ```python
 def modified_files(self) -> list[str]:
-    """去重、有序的已修改文件路径（FILE_CHANGED 事件）。"""
-    seen, result = set(), []
-    for e in self.events:
-        if e.type == "FILE_CHANGED":
-            p = e.data.get("path", "")
-            if p and p not in seen:
-                seen.add(p)
-                result.append(p)
-    return result
+    """返回持久化快照中的去重、有序修改文件。"""
+    return list(self.changed_files)
 
-def last_test_result(self) -> WorkingEvent | None:
-    """最后一条 TEST_PASSED 或 TEST_FAILED 事件。"""
-    for e in reversed(self.events):
-        if e.type in ("TEST_PASSED", "TEST_FAILED"):
-            return e
-    return None
+def _project_event(self, event: WorkingEvent) -> None:
+    """根据单个事件更新快照；实现细节不暴露给调用方。"""
+    ...
+
+def recent_events(self, limit: int = 10) -> list[WorkingEvent]:
+    """返回最近事件，供调试和 prompt 展示。"""
+    return self.events[-limit:]
+
+def last_test_result(self) -> dict | None:
+    """返回最后一次验证快照；事件被淘汰后仍可用。"""
+    return self.last_test
 
 def failed_attempts(self) -> list[WorkingEvent]:
-    """最近 5 条失败事件（TEST_FAILED）。"""
-    fails = [e for e in self.events if e.type == "TEST_FAILED"]
+    """最近 5 条失败事件（TEST_FAILED 或 TOOL_FAILED）。"""
+    fails = [e for e in self.events if e.type in ("TEST_FAILED", "TOOL_FAILED")]
     return fails[-5:]
 
 def key_decisions(self) -> list[WorkingEvent]:
@@ -140,7 +146,11 @@ def update(self, tool_name: str, tool_args: dict, result: ToolResult) -> None:
 
 ### 1.7 序列化兼容性
 
-`WorkingEvent` 为 dataclass，可通过 `dataclasses.asdict()` 序列化为 dict。Session JSON 中旧格式（含 `completed_steps` 等字段）反序列化时，`Session.from_dict()` 检测到无 `events` 字段时返回空 `WorkingMemory`，不报错。
+`WorkingEvent` 为 dataclass，可通过 `dataclasses.asdict()` 序列化为 dict。兼容逻辑放在现有 `SessionStore._parse()` 或新增的 `WorkingMemory.from_dict()` 中：
+
+- 有 `events` 字段时读取事件和快照。
+- 只有旧字段时，将旧的完成/失败记录转换为兼容事件，并保留可用文本。
+- 缺少新字段时使用默认值，不得静默丢弃整个工作记忆。
 
 ---
 
@@ -148,13 +158,13 @@ def update(self, tool_name: str, tool_args: dict, result: ToolResult) -> None:
 
 ### 2.1 loop.py 修改范围
 
-`_execute_tool_calls()` 不需要修改——它调用 `working_memory.update(tool_name, args, result)`，这个签名保持不变。
+`_execute_tool_calls()` 继续调用 `working_memory.update(tool_name, args, result)`，这个签名保持不变；`update()` 负责生成工具相关事件并更新快照。
 
 ### 2.2 executor.py 注入 USER_APPROVED / USER_REJECTED
 
-`ToolExecutor.execute()` 在触发确认回调后，需要通知 WorkingMemory。由于 `ToolExecutor` 不持有 WorkingMemory 的引用，通过新增回调参数实现：
+`ToolExecutor.execute()` 在触发确认回调后，需要通知 WorkingMemory。由于 `ToolExecutor` 不持有 WorkingMemory 的引用，通过新增“决策事件接缝”实现：
 
-**方案**：`ToolExecutor.__init__` 增加可选参数 `on_decision: Callable[[str, str], None] | None = None`，在用户批准或拒绝后调用 `on_decision("approved"/"rejected", action_summary)`。
+**方案**：`ToolExecutor.__init__` 增加可选参数 `on_decision: Callable[[str, str, str], None] | None = None`，在用户批准、拒绝、信任或取消后调用 `on_decision(verdict, action_summary, scope)`。ToolExecutor 只发布决策，不直接依赖 WorkingMemory。
 
 `AgentLoop` 在构造 `ToolExecutor` 时注入：
 
@@ -162,36 +172,40 @@ def update(self, tool_name: str, tool_args: dict, result: ToolResult) -> None:
 self.executor = ToolExecutor(
     registry=self.registry,
     state=self.state,
-    on_decision=lambda verdict, action: self.working_memory.emit(
-        "USER_APPROVED" if verdict == "approved" else "USER_REJECTED",
-        {"action": action}
-    )
+    on_decision=self._record_decision
 )
 ```
+
+`AgentLoop._record_decision(verdict, action, scope)` 将 `approved`、`rejected`、`trusted`、`cancelled` 映射为对应事件；不要把所有非 `approved` 的结果都误记为 `USER_REJECTED`。
 
 `WorkingMemory.emit()` 为新增的公开直接注入方法（不经过 `update()`，供外部直接发布事件）：
 
 ```python
 def emit(self, event_type: str, data: dict) -> None:
     """直接发布一个事件（不经过 update() 的工具调用分发逻辑）。"""
-    self.events.append(WorkingEvent(type=event_type, data=data))
+    self.events.append(WorkingEvent(
+        seq=self._next_seq(), timestamp=utc_now(), type=event_type, data=data
+    ))
+    self._project_event(self.events[-1])
     if len(self.events) > _MAX_EVENTS:
         self.events = self.events[-_MAX_EVENTS:]
 ```
 
 `update()` 内部也调用 `emit()` 完成事件写入，两者共享同一写入路径。
 
+事件中的 `cmd`、`summary` 和 `action` 必须经过长度限制和敏感信息清理；完整工具输出仍只留在 L1 或日志中，不能未经处理直接注入 system prompt。
+
 ---
 
 ## 模块 3：Plan 模式重设计——Markdown 文件驱动
 
-### 3.1 核心设计变化
+### 3.1 核心设计变化：结构化计划 + Markdown 视图
 
 **旧设计**：Planner 生成 JSON 步骤数组，用户通过临时文件编辑 JSON，PlanTracker 管理内存状态机。
 
-**新设计**：Planner 生成 **Markdown 计划文件**（存于 `docs/plans/`），用户直接编辑该文件，LLM 读取文件并**自己管理进度**（用 `edit_file` 将 `- [ ]` 改为 `- [x]`）。
+**新设计**：Planner 仍生成结构化 `Plan`，同时生成一个 Markdown 视图文件供用户阅读和编辑。结构化 `Plan` 与 `PlanTracker` 是机器执行的权威状态；Markdown 是第一类用户制品，但不由 LLM 自己修改 checkbox 作为完成证据。
 
-计划文件是这次执行的**第一类制品**，而非中间状态。
+这样同时获得可编辑性和确定性：用户可以编辑 Markdown，系统重新解析并校验后更新 `Plan`；步骤只有在执行结果和验证条件满足后才标记完成。
 
 ### 3.2 计划文件格式
 
@@ -211,17 +225,19 @@ def emit(self, event_type: str, data: dict) -> None:
 ```
 
 规则：
-- 步骤用 `- [ ]` 标记，完成后 LLM 用 `edit_file` 改为 `- [x]`
+- 步骤用 `- [ ]` / `- [x]` 展示状态；状态更新由 `PlanTracker` 写回，不以 LLM 自己修改 checkbox 作为执行证据
 - 文件名：`docs/plans/PLAN_{YYYYMMDD_HHMMSS}.md`
 - 格式对用户友好，可在任意编辑器修改
+
+每个步骤在内部至少包含 `id`、`desc`、`status`、`verify`（可选）和 `depends_on`（可选）。Markdown 解析时拒绝空步骤、重复步骤和非法状态。
 
 ### 3.3 Planner 改造
 
 `Planner.generate()` 签名改为：
 
 ```python
-def generate(self, user_request: str, messages: list[dict]) -> Path:
-    """生成 Markdown 计划文件，返回文件路径。"""
+def generate(self, user_request: str, messages: list[dict]) -> tuple[Plan, Path]:
+    """生成结构化计划及其 Markdown 视图，返回 (plan, plan_path)。"""
 ```
 
 system prompt（`PLAN_SYSTEM`）改为要求输出 Markdown：
@@ -247,7 +263,9 @@ system prompt（`PLAN_SYSTEM`）改为要求输出 Markdown：
 - 不要包含 JSON 或其他格式
 ```
 
-生成成功后写入 `docs/plans/PLAN_{timestamp}.md`（目录不存在则创建），返回 `Path`。
+生成成功后先校验结构化计划，再写入 `docs/plans/PLAN_{timestamp}.md`（目录不存在则创建），返回 `(Plan, Path)`。LLM 输出可以是 Markdown，但必须经过解析和校验，不能把任意文本直接当作计划。
+
+Markdown 解析器只接受约定的标题、步骤 checkbox 和可选背景区，步骤行转换为带稳定 `id` 的结构化步骤；用户编辑后重新解析时保留原有 ID，新增步骤分配新 ID。解析失败或步骤结构改变时拒绝执行并要求重新编辑。
 
 ### 3.4 TUI 确认流程改造
 
@@ -256,55 +274,57 @@ system prompt（`PLAN_SYSTEM`）改为要求输出 Markdown：
 新流程：
 
 ```
-1. Planner.generate() → 写入 docs/plans/PLAN_xxx.md
+1. Planner.generate() → 得到结构化 Plan 并写入 docs/plans/PLAN_xxx.md
 2. TUI 展示文件内容（前 50 行）+ 文件路径
 3. 提示：[y] 开始执行 / [e] 用编辑器打开后按 Enter 确认 / [n] 取消
 4. 用户选 [e]：用系统默认编辑器打开文件，等待用户关闭后继续
-5. 确认后：AgentLoop 以 plan_path 启动
+5. 确认后：PlanTracker 使用结构化 Plan 启动，plan_path 作为可读制品保存
 ```
 
 ### 3.5 AgentLoop 在 Plan 模式的启动
 
-plan 模式执行时，系统在**首轮 user message** 中注入：
+plan 模式执行时，系统在**当前轮次的内部上下文**中注入：
 
 ```
-（系统注入）：计划已确认，请读取 docs/plans/PLAN_xxx.md 了解任务方向，
-然后用 todo_write 列出具体执行步骤，再逐步执行并标记完成。
+（系统注入）：计划已确认。当前计划由 PlanTracker 管理，计划文件为
+docs/plans/PLAN_xxx.md。请按当前步骤执行；完成修改后运行该步骤的验证命令，
+不要仅通过修改 Markdown checkbox 声明完成。
 ```
 
-**关键设计：计划文件是方向文档，`todo_write` 是执行跟踪。**  
-LLM 读取 Markdown 计划（理解目标）→ 自行拆分为具体步骤并用 `todo_write add` 创建 → 执行每步后 `todo_write complete`。
+**关键设计：结构化 Plan 是执行跟踪，计划文件是用户可读制品，`todo_write` 是辅助展示。**
+LLM 读取计划理解目标；PlanTracker 决定当前步骤和状态；todo 可以由 LLM 维护，但不替代 PlanTracker。
 
 `state.todo_items` 已经存在且被 WorkingMemory 和 Session 持久化，TUI 实时展示当前 todo 列表。这完全复用现有机制，无需新增工具。
 
-### 3.6 PlanTracker 简化
+### 3.6 PlanTracker 保留为权威状态机
 
-旧 `PlanTracker` 是步骤状态机（`pending/running/done/failed`）。新设计只需跟踪计划文件路径：
+`PlanTracker` 继续管理步骤状态（`pending/running/done/failed`），并可把当前状态渲染回 Markdown：
 
 ```python
 @dataclass
 class PlanTracker:
+    plan: Plan
     plan_path: Path
 
-    def plan_content(self) -> str:
-        """读取计划文件内容（供注入 user message）。"""
-        try:
-            return self.plan_path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return ""
+    def current_step(self) -> dict | None: ...
+    def start_step(self, step_id: int) -> None: ...
+    def complete_step(self, step_id: int) -> None: ...
+    def fail_step(self, step_id: int) -> None: ...
+    def is_complete(self) -> bool: ...
+    def write_markdown(self) -> None: ...
 ```
 
-进度跟踪完全交给 `state.todo_items`（已有）。旧的 `start_step()` / `complete_step()` / `fail_step()` / `current_step()` / `is_complete()` 方法**全部删除**。
+步骤完成前必须满足执行成功和验证条件；失败时保留失败原因并允许模型决定重试或继续。`state.todo_items` 只用于 TUI 展示和辅助规划。
 
 ### 3.7 Session 字段更新
 
-`Session.plan` 从 `dict | None` 改为 `plan_path: str | None`（存储计划文件相对路径）：
+`Session` 增加 `plan_path: str | None`，同时暂时保留旧的 `plan` 字段读取兼容：
 
 ```python
 plan_path: str | None = None   # e.g., "docs/plans/PLAN_20260830_143022.md"
 ```
 
-`/resume` 恢复时，若 `plan_path` 存在，system prompt 带入计划文件路径提示 LLM 继续工作。
+`/resume` 恢复时，若 `plan_path` 存在且文件仍在工作目录内，则恢复结构化 Plan 和 Tracker 状态；文件不存在时保留已保存的 Plan 快照并提示用户，不得静默从头开始。
 
 ### 3.8 Auto 模式与 Todo 步骤
 
@@ -356,11 +376,13 @@ def _build_child_registry(self) -> ToolRegistry:
     return child
 ```
 
-`todo_write.py` 中将 handler 工厂函数 `make_handler(todo_items)` 提取为公开 API（目前可能是闭包，需要重构为可复用的工厂）。
+`todo_write.py` 中将 handler 工厂函数提取为公开 API。工厂可以接收独立的 `TodoStore`（或本地 todo 列表），不要继续接收父 agent 的 `AgentState` 闭包。
 
 ### 4.3 子 agent 结果回传
 
 子 agent 的 todo 操作对父 agent 不可见，结果仅通过 `ToolResult.output` 字符串返回。父 agent 自行决定是否将子任务结果合并进自身状态。这明确了语义：子 agent 是**委托执行**，不是**共享状态**。
+
+本设计只保证消息、工作记忆和 todo 隔离；子 agent 仍与父 agent 共享工作目录和文件工具，因此不宣称文件系统隔离。涉及写文件的子任务应继续经过父级权限回调。
 
 ---
 
@@ -372,20 +394,21 @@ def _build_child_registry(self) -> ToolRegistry:
 
 ### 5.2 新设计
 
-`write_file` / `edit_file` 在询问用户前，生成 unified diff 插入确认消息：
+`write_file` / `edit_file` 在询问用户前，先在内存中计算“完整文件旧内容 → 完整文件新内容”的 unified diff，再将预览插入确认消息。不能只对 `old_string` 和 `new_string` 两个片段做 diff，因为那样没有真实文件行号和上下文。
 
-**`edit_file`**（old_string → new_string，无需读文件）：
+**`edit_file`**（先读取文件，验证唯一匹配，再计算替换后的完整内容）：
 
 ```python
 import difflib
+new_content = old_content.replace(old_string, new_string, 1)
 diff_lines = list(difflib.unified_diff(
-    old_string.splitlines(keepends=True),
-    new_string.splitlines(keepends=True),
+    old_content.splitlines(keepends=True),
+    new_content.splitlines(keepends=True),
     fromfile="before",
     tofile="after",
     n=2  # 上下文行数
 ))
-diff_preview = "".join(diff_lines[:20])  # 最多展示 20 行 diff
+diff_preview = "".join(diff_lines[:20])  # 最多展示 20 行，并显示总变更行数
 ```
 
 **`write_file`**（若文件已存在，读取当前内容做对比；新文件显示行数）：
@@ -414,7 +437,7 @@ else:
 
 ### 5.3 实现位置
 
-`executor.py` 的 `_build_confirm_message(tool_name, args)` 方法（当前可能是内联逻辑）提取为独立方法，`edit_file` / `write_file` 分支生成 diff。
+将文件读取、替换预览和 unified diff 生成提取为 `FileChangePreview` 模块；`ToolExecutor` 只负责权限策略、调用预览模块和等待用户决策。预览被截断时必须显示“仅显示前 N 行，共 M 行变更”。二进制文件、编码错误和不存在的文件要返回明确的预览状态，而不是继续执行。
 
 **依赖**：`difflib`（标准库），无新依赖。
 
@@ -428,39 +451,39 @@ else:
 
 主循环终止条件："LLM 不再发起 tool_call"。这只表明模型认为完成了，不表明代码实际可运行。修改了文件但没跑测试的情况下，系统也会正常退出。
 
-### 6.2 验证门（Verification Gate）
+### 6.2 验证器与验证门（Verification Gate）
 
-在 `AgentLoop.run()` 中，**循环正常结束时**（非因超步数中止）检查 WorkingMemory：
+验证逻辑不直接写在 `AgentLoop` 中，抽成可替换的 `Verifier` 模块。它根据修改文件和项目特征选择验证命令，并返回结构化 `VerificationResult`：
 
 ```python
-def _needs_verification(self) -> bool:
-    """有文件改动，但最后一次改动后没有测试通过事件。"""
-    events = self.working_memory.events
-    # 找最后一次 FILE_CHANGED
-    last_change_idx = max(
-        (i for i, e in enumerate(events) if e.type == "FILE_CHANGED"),
-        default=-1
-    )
-    if last_change_idx == -1:
-        return False  # 没有改动，不需要验证
-    # 找最后一次 FILE_CHANGED 之后是否有 TEST_PASSED
-    return not any(
-        e.type == "TEST_PASSED"
-        for e in events[last_change_idx + 1:]
-    )
+@dataclass
+class VerificationResult:
+    status: str  # passed/failed/skipped/unavailable
+    command: str | None
+    summary: str
+    exit_code: int | None
+
+class Verifier:
+    def choose_command(self, changed_files: list[str]) -> str | None: ...
+    def run(self, command: str) -> VerificationResult: ...
 ```
 
-若 `_needs_verification()` 为 True，注入一条 user 消息继续循环（最多注入 **1 次**，避免死循环）：
+只有“最后一次文件修改发生在最后一次验证之后”时才需要验证；文档、纯查询任务或找不到测试命令时应分别跳过或返回 `unavailable`，不能强行循环。
+
+若需要验证，向下一轮上下文加入带有明确内部标记的验证要求（最多 **1 次**，避免死循环）：
 
 ```python
 VERIFY_PROMPT = (
+    "[系统验证要求]\n"
     "你已修改了以下文件：{files}。\n"
-    "在结束前，请运行相关测试验证改动正确，并给出完成报告：\n"
-    "修改文件列表、测试命令、测试结果、是否有未验证内容。"
+    "结束前请运行相关验证命令；如果项目没有可用测试，请明确说明。\n"
+    "最终报告必须包含修改文件、验证命令、验证结果和未验证内容。"
 )
 ```
 
 `_verify_injected: bool = False` 标志防止重复注入。
+
+验证要求应作为 AgentLoop 的内部 pending instruction 参与下一轮 system prompt 构建，不伪装成普通用户意图；如果暂时复用 `messages`，必须使用明确前缀并在压缩和 Session 恢复时保留其语义。
 
 ### 6.3 完成报告展示
 
@@ -482,7 +505,8 @@ VERIFY_PROMPT = (
 
 ### 6.4 实现位置
 
-- `AgentLoop.run()`：添加验证门逻辑（末尾约 10 行）
+- `agent/verification/`：新增 `Verifier` 和 `VerificationResult`
+- `AgentLoop.run()`：在正常结束前调用验证门，最多触发一次
 - `AgentLoop._needs_verification()`：新增方法
 - `tui/app.py`：`_handle_agent_response()` 末尾附加完成摘要
 - 完成摘要的文本生成提取为 `working_memory.completion_summary() -> str`
@@ -494,34 +518,39 @@ VERIFY_PROMPT = (
 ```
 【阶段 A：WorkingMemory 事件模型】
 1. working_memory.py      (WorkingEvent + 新结构 + 派生方法 + emit())
-2. executor.py            (on_decision 回调 + diff 预览)
-3. loop.py                (ToolExecutor 构造注入 on_decision；验证门 + _needs_verification)
-4. tui/app.py             (completion_summary 展示)
+2. session.py             (WorkingMemory.from_dict；旧 Session JSON 兼容)
+3. executor.py            (on_decision 回调 + FileChangePreview 接入)
+4. verification/          (Verifier + VerificationResult)
+5. loop.py                (事件接缝、验证门 + _needs_verification)
+6. tui/app.py             (completion_summary 展示)
 
 【阶段 B：Plan 模式重设计】
-5. plan/planner.py        (PLAN_SYSTEM 改为 Markdown 输出；generate() 返回 Path)
-6. plan/tracker.py        (简化为 PlanTracker(plan_path)，删除状态机方法)
-7. memory/session.py      (plan: dict|None → plan_path: str|None)
-8. memory/prompt_builder.py (plan_path 提示；auto 模式 todo 建议)
-9. tui/app.py             (plan 模式流程 + Todo 固定面板展示)
+7. plan/planner.py        (结构化 Plan + Markdown 视图；输出解析和校验)
+8. plan/tracker.py        (保留状态机，增加 Markdown 读写适配)
+9. memory/session.py      (增加 plan_path，保留旧 plan 读取兼容)
+10. memory/prompt_builder.py (plan_path 提示；auto 模式 todo 建议)
+11. tui/app.py             (计划编辑流程 + Todo 固定面板展示)
 
 【阶段 C：Subagent 隔离】
-10. todo_write.py         (提取 make_handler(todo_items) 工厂函数)
-11. subagent/runner.py    (本地 todo 注册替换)
+12. todo_write.py         (提取 TodoStore / make_handler 工厂函数)
+13. subagent/runner.py    (本地 todo 注册替换，并记录共享工作区限制)
 
 【阶段 D：测试更新】
-12. tests/memory/test_compressor.py  (适配新 WorkingMemory 结构)
-13. tests/plan/test_plan_tracker.py  (新增，测试简化后的 PlanTracker)
+14. tests/memory/test_working_memory.py (事件、快照、兼容反序列化)
+15. tests/memory/test_compressor.py    (适配新 WorkingMemory 结构)
+16. tests/plan/test_plan_tracker.py    (Markdown 解析和状态机)
+17. tests/verification/                (验证门和结果分类)
+18. tests/tools/test_executor.py        (diff、决策事件、拒绝路径)
 ```
 
-阶段 A 是其他所有阶段的基础，必须先完成并通过测试。B/C 可以并行开发但 B 依赖 A 的 WorkingMemory 结构。
+阶段 A 是其他所有阶段的基础，必须先完成并通过测试。B/C 可以并行开发，但 B 依赖 A 的 WorkingMemory 结构。Plan Markdown 改造必须在旧 JSON Session 兼容测试通过后进行。
 
 ---
 
 ## 不在本次范围内
 
-- session.py 检查点保存——复杂度高，风险大，留待后续
-- executor.py `shell=True` 安全性——不在本次范围
+- session.py 每次工具完成后的检查点保存——本次只做格式兼容，检查点机制留待后续
+- executor.py `shell=True` 的完整替换——本次只记录风险，不宣称 bash 已沙盒化
 - 统一操作风险模型（read=safe, write=medium, bash=depends）——实现量大
 - 面试用评测表——文档任务，不是代码任务
 
@@ -533,15 +562,15 @@ VERIFY_PROMPT = (
 1. `pytest` 全部通过（当前 177 passed，不得减少）
 2. `WorkingMemory.events` 序列化后可通过 Session JSON 往返
 3. `to_system_prompt_section()` 输出包含 modified_files、test_result、key_decisions
-4. ask 模式下 write_file/edit_file 显示 unified diff
-5. 修改文件后 LLM 未跑测试就结束 → 验证门自动注入提示（注入仅一次）
-6. 完成摘要：有改动时自动展示修改文件 + 测试结果
+4. ask 模式下 write_file/edit_file 显示真实文件级 unified diff，并标记截断
+5. 修改文件后 LLM 未验证就结束 → 验证门最多自动注入一次
+6. 完成摘要：有改动时展示修改文件、验证状态和未验证内容
 
 **阶段 B**
-7. `Planner.generate()` 写出合法 Markdown 文件到 `docs/plans/`（包含 `- [ ]` 格式步骤）
+7. `Planner.generate()` 同时返回合法结构化 Plan 和 `docs/plans/` Markdown 视图
 8. TUI 展示计划文件内容并支持 `[y/e/n]` 三种响应
-9. plan 模式执行时，LLM 首轮收到计划文件引用 + todo_write 指引
+9. plan 模式执行时，LLM 收到计划文件引用，但 PlanTracker 仍是步骤状态权威
 10. TUI 固定区域实时展示 `state.todo_items`
 
 **阶段 C**
-11. 子 agent 调用 todo_write 后，父 agent 的 todo_items 不变
+11. 子 agent 调用 todo_write 后，父 agent 的 todo_items 不变；文档明确共享工作区风险

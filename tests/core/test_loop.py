@@ -198,15 +198,22 @@ class TestAgentLoopDecisionAndVerification:
         loop = self._make_loop_with_memory()
         assert not loop._needs_verification()
 
-    def test_needs_verification_false_when_already_passed(self):
+    def test_needs_verification_false_when_verified_revision_matches(self):
         loop = self._make_loop_with_memory()
-        loop.working_memory.emit("FILE_CHANGED", {"path": "a.py"})
-        loop.working_memory.verification_status = "passed"
+        loop.working_memory.emit("FILE_CHANGED", {"path": "a.py"})  # current_revision = 1
+        loop.working_memory.verified_revision = 1
         assert not loop._needs_verification()
 
     def test_needs_verification_true_when_changed_and_unknown(self):
         loop = self._make_loop_with_memory()
+        loop.working_memory.emit("FILE_CHANGED", {"path": "a.py"})  # current_revision = 1, verified = -1
+        assert loop._needs_verification()
+
+    def test_needs_verification_true_when_new_changes_after_verify(self):
+        loop = self._make_loop_with_memory()
         loop.working_memory.emit("FILE_CHANGED", {"path": "a.py"})
+        loop.working_memory.verified_revision = 1  # was verified
+        loop.working_memory.emit("FILE_CHANGED", {"path": "b.py"})  # current_revision = 2
         assert loop._needs_verification()
 
     def test_needs_verification_false_when_inject_already_done(self):

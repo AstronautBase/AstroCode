@@ -75,12 +75,12 @@ class AgentLoop:
         # "cancelled" 不记录为用户决策
 
     def _needs_verification(self) -> bool:
-        """只有"有改动 且 未验证通过 且 未注入过"时才需要验证。"""
+        """有改动且当前 revision 未被验证过时返回 True。"""
         if self._verify_injected:
             return False
         if not self.working_memory.changed_files:
             return False
-        return self.working_memory.verification_status not in ("passed", "skipped")
+        return self.working_memory.verified_revision < self.working_memory.current_revision
 
     def _build_system_message(self) -> dict | None:
         """构建当前轮次的 system message（每轮重建）。"""
@@ -207,8 +207,7 @@ class AgentLoop:
                     VERIFY_PROMPT = (
                         "[系统验证要求]\n"
                         "你已修改了以下文件：{files}。\n"
-                        "结束前请运行相关验证命令；如果项目没有可用测试，请明确说明。\n"
-                        "最终报告必须包含修改文件、验证命令、验证结果和未验证内容。"
+                        "请调用 verify_project 工具验证修改；完成后简要说明修改内容和验证结果。"
                     )
                     files_str = ", ".join(self.working_memory.changed_files)
                     verify_msg = VERIFY_PROMPT.format(files=files_str)

@@ -1,62 +1,94 @@
-"""结构化验证器：选择测试命令并运行，返回结构化结果。"""
+"""结构化验证器：根据修改文件类型制定验证计划并执行，返回带 kind 和 revision 的结果。"""
 from __future__ import annotations
 
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 _DOC_EXTENSIONS = frozenset({".md", ".rst", ".txt", ".adoc"})
-_PYTEST_INDICATORS = {"pytest.ini", "pyproject.toml", "setup.cfg", "setup.py", "tox.ini"}
+_DOC_NAMES = frozenset({"README.md", "AGENTS.md", "CHANGELOG.md", "LICENSE"})
+_PYTEST_INDICATORS = frozenset({"pytest.ini", "pyproject.toml", "setup.cfg", "setup.py", "tox.ini"})
+
+
+@dataclass
+class VerificationCheck:
+    command: str
+    kind: str  # test / syntax / config / build
+
+
+@dataclass
+class VerificationPlan:
+    requirement: str  # required / recommended / not_applicable / unavailable
+    checks: list[VerificationCheck] = field(default_factory=list)
+    reason: str = ""
 
 
 @dataclass
 class VerificationResult:
-    status: str           # passed / failed / skipped / unavailable
+    revision: int
+    status: str          # passed / failed / unavailable / skipped / not_applicable
     command: str | None
     summary: str
     exit_code: int | None
+    kind: str            # test / syntax / config / build / not_applicable / unavailable
+
+
+def _is_doc(path: str) -> bool:
+    p = Path(path)
+    return p.suffix in _DOC_EXTENSIONS or p.name in _DOC_NAMES
 
 
 class Verifier:
-    def choose_command(self, changed_files: list[str]) -> str | None:
-        """根据已修改文件和项目特征选择验证命令；无可用命令时返回 None。"""
-        if not changed_files:
-            return None
+    def plan(self, changed_files: list[str], cwd: Path) -> VerificationPlan:
+        """根据修改文件和项目结构制定验证计划。"""
+        if changed_files:
+            non_doc = [f for f in changed_files if not _is_doc(f)]
+            if not non_doc:
+                return VerificationPlan("not_applicable", [], "仅文档修改，无需运行验证")
 
-        # 全是文档修改 → 跳过
-        non_doc = [
-            f for f in changed_files
-            if Path(f).suffix not in _DOC_EXTENSIONS
-            and Path(f).name not in ("README.md", "AGENTS.md", "CHANGELOG.md")
-        ]
-        if not non_doc:
-            return None
-
-        # 检测项目测试基础设施
-        cwd = Path(".")
+        # 检测 pytest 基础设施
         for indicator in _PYTEST_INDICATORS:
             if (cwd / indicator).exists():
-                return "pytest tests/"
+                return VerificationPlan(
+                    "required",
+                    [VerificationCheck("pytest tests/", "test")],
+                    f"检测到 {indicator}",
+                )
 
-        # 无测试基础设施
-        return None
+        # 有 Python 文件但无 pytest → 语法检查
+        py_files = [f for f in (changed_files or []) if Path(f).suffix == ".py"]
+        if py_files:
+            targets = " ".join(py_files[:10])  # 最多 10 个文件
+            return VerificationPlan(
+                "recommended",
+                [VerificationCheck(f"python -m compileall -q {targets}", "syntax")],
+                "无测试基础设施，仅做语法检查",
+            )
 
-    def run(self, command: str) -> VerificationResult:
-        """运行验证命令，捕获输出，返回结构化结果。"""
+        return VerificationPlan("unavailable", [], "未找到可用的验证方式")
+
+    def run(self, plan: VerificationPlan, revision: int) -> VerificationResult:
+        """按计划执行验证，返回带 revision 的结构化结果。"""
+        if plan.requirement == "not_applicable":
+            return VerificationResult(revision, "not_applicable", None, plan.reason, None, "not_applicable")
+        if plan.requirement == "unavailable" or not plan.checks:
+            return VerificationResult(revision, "unavailable", None, plan.reason, None, "unavailable")
+
+        check = plan.checks[0]
         try:
             proc = subprocess.run(
-                command,
-                shell=True,  # ponytail: shell=True，已知风险，与现有 bash 工具保持一致
+                check.command,
+                shell=True,  # ponytail: shell=True，与现有 bash 工具保持一致
                 capture_output=True,
                 text=True,
                 timeout=120,
+                stdin=subprocess.DEVNULL,
             )
         except FileNotFoundError as e:
-            return VerificationResult("unavailable", command, str(e), None)
+            return VerificationResult(revision, "unavailable", check.command, str(e), None, check.kind)
         except subprocess.TimeoutExpired:
-            return VerificationResult("unavailable", command, "验证命令超时", None)
+            return VerificationResult(revision, "unavailable", check.command, "验证命令超时", None, check.kind)
 
         combined = (proc.stdout + proc.stderr)[-400:]
-        if proc.returncode == 0:
-            return VerificationResult("passed", command, combined, proc.returncode)
-        return VerificationResult("failed", command, combined, proc.returncode)
+        status = "passed" if proc.returncode == 0 else "failed"
+        return VerificationResult(revision, status, check.command, combined, proc.returncode, check.kind)
