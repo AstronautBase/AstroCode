@@ -25,11 +25,25 @@ SCHEMA = {
 }
 
 
-def make_handler(state):
-    """返回绑定了 state 的 handler，todo 列表存在 state.todo_items 中。"""
+def make_handler(store):
+    """
+    返回绑定了 store 的 handler。
+    store 可以是有 .todo_items 属性的 AgentState（向后兼容），也可以是直接的 list[dict]（子 agent 隔离使用）。
+    """
+    if hasattr(store, "todo_items"):
+        def _get() -> list:
+            return store.todo_items
+        def _set(v: list) -> None:
+            store.todo_items = v
+    else:
+        def _get() -> list:
+            return store
+        def _set(v: list) -> None:
+            store.clear()
+            store.extend(v)
 
     def _list_todos(_items: list | None) -> ToolResult:
-        todos = state.todo_items
+        todos = _get()
         if not todos:
             return ToolResult(status="ok", output="（Todo 列表为空）")
         lines = [
@@ -41,7 +55,7 @@ def make_handler(state):
     def _add_todos(items: list | None) -> ToolResult:
         if not items:
             return ToolResult(status="error", output="", error="add 操作需要提供 items")
-        todos = state.todo_items
+        todos = _get()
         next_id = max((t["id"] for t in todos), default=0) + 1
         added = []
         for text in items:
@@ -53,7 +67,7 @@ def make_handler(state):
     def _complete_todos(items: list | None) -> ToolResult:
         if not items:
             return ToolResult(status="error", output="", error="complete 操作需要提供 items（ID 列表）")
-        todos = state.todo_items
+        todos = _get()
         ids = {int(i) for i in items}
         completed = []
         for t in todos:
@@ -67,11 +81,11 @@ def make_handler(state):
     def _remove_todos(items: list | None) -> ToolResult:
         if not items:
             return ToolResult(status="error", output="", error="remove 操作需要提供 items（ID 列表）")
-        todos = state.todo_items
+        todos = _get()
         ids = {int(i) for i in items}
         before = len(todos)
-        state.todo_items = [t for t in todos if t["id"] not in ids]
-        removed = before - len(state.todo_items)
+        _set([t for t in todos if t["id"] not in ids])
+        removed = before - len(_get())
         return ToolResult(status="ok", output=f"已删除 {removed} 项")
 
     _dispatch = {

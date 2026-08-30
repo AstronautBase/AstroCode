@@ -67,6 +67,12 @@ class SubagentRunner:
         parent_mode = self.parent_state.mode if self.parent_state is not None else Mode.AUTO
         state = AgentState(mode=parent_mode)
         child_registry = self.registry.without("dispatch_subagent")
+
+        # 子 agent 使用本地 todo_store，不污染父级 todo_items
+        from agent.tools.todo_write import SCHEMA as TODO_SCHEMA, make_handler as make_todo_handler
+        local_todos: list[dict] = []
+        child_registry = child_registry.without("todo_write")
+        child_registry.register("todo_write", make_todo_handler(local_todos), TODO_SCHEMA)
         loop = AgentLoop(
             config=subagent_config,
             state=state,

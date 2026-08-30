@@ -263,3 +263,50 @@ class TestCommandRouterSkill:
         router, loop, renderer = self._make_router(tmp_path)
         router.dispatch("/totally_unknown_cmd_xyz")
         renderer.print_error.assert_called()
+
+
+# ── Task-8: todo 隔离 ─────────────────────────────────────────────────────────
+
+
+class TestTodoIsolation:
+    def test_subagent_todo_does_not_affect_parent(self):
+        """子 agent 调用 todo_write 后，父 agent 的 todo_items 不变。"""
+        from agent.tools.todo_write import make_handler
+        from agent.core.state import AgentState, Mode
+
+        parent_state = AgentState(mode=Mode.AUTO)
+        parent_state.todo_items = []
+
+        parent_handler = make_handler(parent_state)
+        parent_handler(action="add", items=["父级任务"])
+        assert len(parent_state.todo_items) == 1
+
+        child_todos: list[dict] = []
+        child_handler = make_handler(child_todos)
+        child_handler(action="add", items=["子级任务"])
+
+        assert len(parent_state.todo_items) == 1
+        assert parent_state.todo_items[0]["text"] == "父级任务"
+        assert len(child_todos) == 1
+        assert child_todos[0]["text"] == "子级任务"
+
+    def test_make_handler_with_plain_list(self):
+        """make_handler 接受纯 list[dict] 时正常工作。"""
+        from agent.tools.todo_write import make_handler
+
+        store: list[dict] = []
+        handler = make_handler(store)
+        result = handler(action="add", items=["任务1"])
+        assert result.status == "ok"
+        assert len(store) == 1
+
+    def test_make_handler_with_state_still_works(self):
+        """make_handler 接受 AgentState 时向后兼容。"""
+        from agent.tools.todo_write import make_handler
+        from agent.core.state import AgentState, Mode
+
+        state = AgentState(mode=Mode.AUTO)
+        handler = make_handler(state)
+        result = handler(action="add", items=["任务"])
+        assert result.status == "ok"
+        assert len(state.todo_items) == 1
