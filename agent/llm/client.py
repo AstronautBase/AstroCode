@@ -6,10 +6,15 @@ from typing import Generator
 
 from openai import OpenAI
 
-from agent.core.config import Config
-from agent.core.logger import get_logger
+import logging
 
-log = get_logger(__name__)
+from agent.core.config import Config
+
+log = logging.getLogger(__name__)
+
+
+class LLMError(RuntimeError):
+    """LLM API 调用失败时抛出。"""
 
 
 class LLMClient:
@@ -36,7 +41,7 @@ class LLMClient:
             response = self._client.chat.completions.create(**kwargs)
         except Exception as e:
             log.error("LLM API 调用失败: %s", e)
-            raise RuntimeError(f"LLM API 调用失败: {e}") from e
+            raise LLMError(f"LLM API 调用失败: {e}") from e
 
         msg = response.choices[0].message
         usage = response.usage
@@ -89,7 +94,7 @@ class LLMClient:
             stream_iter = self._client.chat.completions.create(**kwargs)
         except Exception as e:
             log.error("LLM API 流式调用失败: %s", e)
-            raise RuntimeError(f"LLM API 流式调用失败: {e}") from e
+            raise LLMError(f"LLM API 流式调用失败: {e}") from e
 
         tool_calls_buf: dict[int, dict] = {}
 
@@ -114,7 +119,7 @@ class LLMClient:
                         self._merge_tool_call_delta(tool_calls_buf[idx], tc)
         except Exception as e:
             log.error("LLM 流式迭代中断: %s", e)
-            raise RuntimeError(f"LLM 流式迭代失败: {e}") from e
+            raise LLMError(f"LLM 流式迭代失败: {e}") from e
 
         # 流结束后，逐个 yield 完整的 tool_call dict
         for idx in sorted(tool_calls_buf):

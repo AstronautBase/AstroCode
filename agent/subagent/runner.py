@@ -5,10 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Callable
 
-from agent.core.logger import get_logger
+import logging
+
 from agent.subagent.roles import build_system_prompt
 
-log = get_logger(__name__)
+log = logging.getLogger(__name__)
 
 MAX_DEPTH = 2
 
@@ -19,15 +20,17 @@ class SubagentRunner:
     封装嵌套 AgentLoop 的子 agent 执行器。
 
     字段：
-        llm_client   - 复用父 agent 的 LLMClient
-        registry     - 复用父 agent 的 ToolRegistry
-        config       - 父 agent 的 Config（max_steps 会被 self.max_steps 覆盖）
-        system_prompt- 已构建好的 system prompt（由 build_system_prompt 生成）
-        max_steps    - 子 agent 最大步骤数（默认 20）
-        depth        - 当前嵌套深度（0 = 顶层 agent 的直接子 agent）
-        on_token     - token 流回调（可注入带缩进前缀版本）
-        on_tool_start- 工具开始回调
-        on_tool_end  - 工具结束回调
+        llm_client      - 复用父 agent 的 LLMClient
+        registry        - 复用父 agent 的 ToolRegistry
+        config          - 父 agent 的 Config（max_steps 会被 self.max_steps 覆盖）
+        system_prompt   - 已构建好的 system prompt（由 build_system_prompt 生成）
+        max_steps       - 子 agent 最大步骤数（默认 20）
+        depth           - 当前嵌套深度（0 = 顶层 agent 的直接子 agent）
+        on_token        - token 流回调（可注入带缩进前缀版本）
+        on_tool_start   - 工具开始回调
+        on_tool_end     - 工具结束回调
+        parent_state    - 父 agent 的 AgentState（用于继承 mode）
+        confirm_callback- 父 agent 的确认回调（ask 模式透传）
     """
 
     llm_client: object
@@ -39,6 +42,8 @@ class SubagentRunner:
     on_token: Callable[[str], None] | None = None
     on_tool_start: Callable[[str, dict], None] | None = None
     on_tool_end: Callable[[str, str, str], None] | None = None
+    parent_state: object = None
+    confirm_callback: Callable[[str], str] | None = None
 
     def run(self, goal: str) -> str:
         """
@@ -58,16 +63,20 @@ class SubagentRunner:
         # 覆盖 max_steps
         subagent_config = replace(self.config, max_steps=self.max_steps)
 
-        state = AgentState(mode=Mode.AUTO)
+        # 继承父级 mode；子 agent 不允许继续派发孙级 agent（移除 dispatch_subagent）
+        parent_mode = self.parent_state.mode if self.parent_state is not None else Mode.AUTO
+        state = AgentState(mode=parent_mode)
+        child_registry = self.registry.without("dispatch_subagent")
         loop = AgentLoop(
             config=subagent_config,
             state=state,
-            registry=self.registry,
+            registry=child_registry,
             on_token=self.on_token or (lambda t: None),
             on_tool_start=self.on_tool_start or (lambda n, a: None),
             on_tool_end=self.on_tool_end or (lambda n, r, s: None),
+            confirm_callback=self.confirm_callback,
+            llm_client=self.llm_client,
         )
-        loop.llm = self.llm_client
         # 注入 system prompt 作为 project_memory（loop 在每轮 _build_system_message 时会拼入）
         loop.project_memory = self.system_prompt
 

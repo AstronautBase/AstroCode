@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-from agent.core.logger import get_logger
-
-log = get_logger(__name__)
-
 BUILTIN_ROLES: dict[str, str] = {
     "code_review": """\
 你是一位严格的代码审查员（code_review）。

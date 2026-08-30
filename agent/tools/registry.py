@@ -30,5 +30,13 @@ class ToolRegistry:
             for entry in self._tools.values()
         ]
 
+    def without(self, *names: str) -> "ToolRegistry":
+        """返回移除了指定工具的新注册表副本。"""
+        new_reg = ToolRegistry()
+        for name, entry in self._tools.items():
+            if name not in names:
+                new_reg._tools[name] = entry
+        return new_reg
+
     def __contains__(self, name: str) -> bool:
         return name in self._tools

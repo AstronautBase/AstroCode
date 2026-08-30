@@ -38,13 +38,16 @@ _ANSI_RE = re.compile(r"\x1b\[[^a-zA-Z]*[a-zA-Z]|\x1b[^[]")
 from prompt_toolkit.mouse_events import MouseEvent, MouseEventType
 
 from agent.core.config import Config
-from agent.core.logger import get_logger, setup_logging
-from agent.core.loop import AgentLoop, LLMError
+import logging
+
+from agent.core.logger import setup_logging
+from agent.core.loop import AgentLoop
+from agent.llm.client import LLMError
 from agent.core.state import AgentState, Mode
 from agent.tui.commands import CommandRouter
 from agent.tui.renderer import Renderer, _rich_to_ansi
 
-log = get_logger(__name__)
+log = logging.getLogger(__name__)
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Logo 字符画常量
@@ -437,6 +440,12 @@ class AstroApp:
                     )
                 )
 
+        @kb.add("escape", filter=Condition(lambda: self._is_running))
+        def on_escape_cancel(event) -> None:
+            """ESC 取消当前 agent 轮次（运行中），不退出程序。"""
+            self._loop.cancel()
+            self._emit_rich(lambda c: c.print("[dim]已请求取消，等待当前步骤完成...[/dim]"))
+
         @kb.add("c-c")
         def on_ctrl_c(event) -> None:
             active = intro_inp if self._is_intro else chat_inp
@@ -590,34 +599,39 @@ class AstroApp:
                 self._renderer.print_status("已取消计划")
                 return
             if choice == "e":
-                with tempfile.NamedTemporaryFile(
-                    mode="w", suffix=".json", delete=False, encoding="utf-8"
-                ) as f:
-                    json.dump(plan.to_dict(), f, ensure_ascii=False, indent=2)
-                    tmp_file = Path(f.name)
-                editor = os.environ.get("EDITOR", "vi")
-
-                async def _run_editor_coro() -> None:
-                    def _run() -> None:
-                        try:
-                            subprocess.call([editor, str(tmp_file)])
-                        except FileNotFoundError:
-                            subprocess.call(["notepad", str(tmp_file)])
-                    await self._pt_app.run_in_terminal(_run)
-
-                if self._pt_loop:
-                    fut = asyncio.run_coroutine_threadsafe(
-                        _run_editor_coro(), self._pt_loop
-                    )
-                    fut.result()
+                fd, tmp = tempfile.mkstemp(suffix=".json")
+                tmp_file = Path(tmp)
                 try:
-                    data = json.loads(tmp_file.read_text(encoding="utf-8"))
+                    os.close(fd)
+                    tmp_file.write_text(
+                        json.dumps(plan.to_dict(), ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+                    editor = os.environ.get("EDITOR", "notepad" if os.name == "nt" else "vi")
+
+                    def _run_editor() -> None:
+                        rc = subprocess.call([editor, str(tmp_file)])
+                        if rc != 0:
+                            raise RuntimeError(f"编辑器退出码 {rc}")
+
+                    if self._pt_loop:
+                        fut = asyncio.run_coroutine_threadsafe(
+                            self._pt_app.run_in_terminal(_run_editor), self._pt_loop
+                        )
+                        try:
+                            fut.result()
+                        except RuntimeError as e:
+                            self._renderer.print_error(str(e))
+                            continue
+
                     from agent.plan.planner import Plan
+                    data = json.loads(tmp_file.read_text(encoding="utf-8"))
                     plan = Plan.from_dict(data)
                     self._renderer.render_plan(plan)
                 except (json.JSONDecodeError, KeyError) as e:
                     self._renderer.print_error(f"JSON 格式错误：{e}")
-                    continue
+                except FileNotFoundError as e:
+                    self._renderer.print_error(f"编辑器未找到：{e}")
                 finally:
                     tmp_file.unlink(missing_ok=True)
                 continue
@@ -684,12 +698,20 @@ def _sync_session_state(session, state: AgentState, loop: AgentLoop) -> None:
     session.todo_items = state.todo_items
 
 
-def _build_registry(state: AgentState, config: "Config | None" = None, renderer: "Renderer | None" = None):
+def _build_registry(
+    state: AgentState,
+    config: "Config | None" = None,
+    renderer: "Renderer | None" = None,
+    llm_client: "LLMClient | None" = None,
+    confirm_ref: "list | None" = None,
+):
     """
     构建工具注册表和 Skill 注册表。
     config 和 renderer 均非 None 时注册 dispatch_subagent 工具。
     返回 (ToolRegistry, SkillRegistry, subagent_flush | None)。
     subagent_flush 是 dispatch_subagent 执行完毕后应先调用的 flush 回调。
+    llm_client: 父 agent 的 LLMClient（共享实例）；为 None 时自行创建（仅向后兼容）。
+    confirm_ref: 长度为 1 的列表，运行期持有 confirm_callback；子 agent 通过它继承父级回调。
     """
     from agent.skills.loader import SkillLoader
     from agent.skills.registry import SkillRegistry
@@ -723,23 +745,28 @@ def _build_registry(state: AgentState, config: "Config | None" = None, renderer:
     # load_skill 工具
     registry.register("load_skill", make_load_skill_handler(skill_registry), load_skill_schema)
 
-    # dispatch_subagent 工具（需要 config 来创建 LLMClient）
+    # dispatch_subagent 工具
     subagent_flush: "Callable | None" = None
     if config is not None and renderer is not None:
         from agent.llm.client import LLMClient
         from agent.tools.dispatch_subagent import make_handler as make_dispatch_handler
         from agent.tools.dispatch_subagent import SCHEMA as dispatch_schema
-        llm_client = LLMClient(config)
+        # 共享父 agent 的 LLMClient 实例；若未传入则创建新实例（向后兼容）
+        shared_client = llm_client if llm_client is not None else LLMClient(config)
         cbs = _make_subagent_callbacks(renderer)
         subagent_flush = cbs["flush"]
+        # confirm_callback 通过 confirm_ref 延迟绑定，使子 agent 继承父级 ask 回调
+        _lazy_cb = (lambda p: confirm_ref[0](p)) if confirm_ref is not None else None
         dispatch_handler = make_dispatch_handler(
-            llm_client=llm_client,
+            llm_client=shared_client,
             registry=registry,
             config=config,
             current_depth=0,
             on_subagent_token=cbs["on_token"],
             on_subagent_tool_start=cbs["on_tool_start"],
             on_subagent_tool_end=cbs["on_tool_end"],
+            parent_state=state,
+            confirm_callback=_lazy_cb,
         )
         registry.register("dispatch_subagent", dispatch_handler, dispatch_schema)
 
@@ -865,7 +892,15 @@ def run() -> None:
         f"sess_{datetime.now().strftime('%Y%m%d')}_{uuid.uuid4().hex[:6]}"
     )
     renderer = Renderer()
-    registry, skill_registry, subagent_flush = _build_registry(state, config, renderer)
+
+    from agent.llm.client import LLMClient as _LLMClient
+    shared_llm = _LLMClient(config)   # 父子 agent 共享同一 LLMClient 实例
+
+    # confirm_ref[0] 在 app 创建后写入，子 agent 通过 lazy lambda 读取（ask 模式继承）
+    confirm_ref: list = [None]
+    registry, skill_registry, subagent_flush = _build_registry(
+        state, config, renderer, llm_client=shared_llm, confirm_ref=confirm_ref
+    )
 
     def _on_tool_end(tool_name: str, result: str, status: str = "ok") -> None:
         if tool_name == "dispatch_subagent":
@@ -886,6 +921,7 @@ def run() -> None:
         on_tool_end=_on_tool_end,
         confirm_callback=None,   # 由 AstroApp 创建后注入
         skill_registry=skill_registry,
+        llm_client=shared_llm,
     )
 
     # 加载 L3 项目记忆
@@ -904,6 +940,8 @@ def run() -> None:
 
     app = AstroApp(config, state, loop, router, renderer, store, session)
     renderer.set_app(app)
-    loop._confirm_callback = app.make_confirm_callback()
+    cb = app.make_confirm_callback()
+    loop._confirm_callback = cb
+    confirm_ref[0] = cb   # 子 agent 通过 confirm_ref 继承同一回调
 
     asyncio.run(app.run_async())

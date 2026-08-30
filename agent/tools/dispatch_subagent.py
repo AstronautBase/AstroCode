@@ -51,6 +51,8 @@ def make_handler(
     on_subagent_token: Callable[[str], None] | None = None,
     on_subagent_tool_start: Callable[[str, dict], None] | None = None,
     on_subagent_tool_end: Callable[[str, str, str], None] | None = None,
+    parent_state: object = None,
+    confirm_callback: Callable[[str], str] | None = None,
 ) -> Callable:
     """
     工厂函数：返回绑定了上下文的 dispatch_subagent handler 闭包。
@@ -103,6 +105,8 @@ def make_handler(
             on_token=on_subagent_token or _noop_token,
             on_tool_start=on_subagent_tool_start or _noop_tool_start,
             on_tool_end=on_subagent_tool_end or _noop_tool_end,
+            parent_state=parent_state,
+            confirm_callback=confirm_callback,
         )
 
         try:

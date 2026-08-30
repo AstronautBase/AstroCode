@@ -330,7 +330,7 @@
 - [x] `PromptSession` 提供底部输入框，支持历史记录（上下箭头）
 - [x] `bottom_toolbar` 显示 `[{mode}] {session_name}`，模式切换后即时刷新
 - [x] 流式输出通过 `print()` 写到 prompt 上方（`prompt_toolkit` 的 `print_formatted_text`）
-- [x] Ctrl+C 中断当前 agent 轮次（不退出程序）
+- [x] ESC 中断当前 agent 轮次（不退出程序）；Ctrl+C 清空输入框或退出（空输入时）
 
 ---
 

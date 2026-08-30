@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 
 from agent.core.config import Config
+
+log = logging.getLogger(__name__)
 from agent.memory.working_memory import WorkingMemory
 
 # 压缩时保留最近 N 条消息不动
@@ -72,7 +75,7 @@ def compress(
     }
     new_msgs = [summary_message] + recent_messages
     if estimate_tokens(new_msgs) > original_tokens * _TARGET_RATIO:
-        # 计算允许摘要占用的最大字符数（目标：压缩后总量 ≤ 原来 _COMPRESSION_RATIO）
+        # 第一次：截断摘要
         target_tokens = int(original_tokens * _COMPRESSION_RATIO)
         recent_tokens = estimate_tokens(recent_messages)
         max_summary_tokens = max(_MIN_SUMMARY_TOKENS, target_tokens - recent_tokens)
@@ -83,6 +86,12 @@ def compress(
             "content": f"[压缩摘要]\n{summary}",
         }
         new_msgs = [summary_message] + recent_messages
+
+        # 第二次验证：若 recent 本身已超预算，缩减保留窗口至 5 条
+        if estimate_tokens(new_msgs) > original_tokens * _TARGET_RATIO:
+            trimmed = recent_messages[-5:]
+            new_msgs = [summary_message] + trimmed
+            log.warning("压缩后仍超阈值（recent 窗口过大），已将保留窗口缩减至 %d 条", len(trimmed))
 
     # 更新工作记忆（保留已有字段，只更新 full_summary）
     updated_wm = dataclasses.replace(working_memory, full_summary=summary)

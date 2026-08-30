@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from agent.core.logger import get_logger
+import logging
+
 from agent.skills.loader import SkillEntry, SkillLoader
 
-log = get_logger(__name__)
+log = logging.getLogger(__name__)
 
 
 class SkillRegistry:

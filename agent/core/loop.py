@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Callable
 
 from typing import TYPE_CHECKING
 
 from agent.core.config import Config
-from agent.core.logger import get_logger
+import logging
+
 from agent.core.state import AgentState, Mode
-from agent.llm.client import LLMClient
+from agent.llm.client import LLMClient, LLMError
 from agent.memory.compressor import compress, should_compress
-from agent.memory.prompt_builder import SystemPromptBuilder
+from agent.memory.prompt_builder import build_system_prompt
 from agent.memory.working_memory import WorkingMemory
 from agent.tools.executor import ToolExecutor, ToolResult
 from agent.tools.registry import ToolRegistry
@@ -21,11 +23,7 @@ from agent.tools.registry import ToolRegistry
 if TYPE_CHECKING:
     from agent.skills.registry import SkillRegistry
 
-log = get_logger(__name__)
-
-
-class LLMError(RuntimeError):
-    """LLM API 调用失败时抛出。"""
+log = logging.getLogger(__name__)
 
 
 class AgentLoop:
@@ -39,11 +37,12 @@ class AgentLoop:
         on_tool_end: Callable[[str, str, str], None] | None = None,
         confirm_callback: Callable[[str], str] | None = None,
         skill_registry: "SkillRegistry | None" = None,
+        llm_client: LLMClient | None = None,
     ):
         self.config = config
         self.state = state
         self.registry = registry
-        self.llm = LLMClient(config)
+        self.llm = llm_client if llm_client is not None else LLMClient(config)
         self.executor = ToolExecutor(state, registry)
         self.working_memory = WorkingMemory()
         self.messages: list[dict] = []
@@ -55,10 +54,16 @@ class AgentLoop:
         self.on_tool_end = on_tool_end or (lambda n, r, s: None)
         # 权限确认回调：None 时危险操作默认拒绝
         self._confirm_callback = confirm_callback
+        # ESC 取消信号
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        """请求取消当前执行轮次（由 TUI ESC 键触发）。"""
+        self._cancel_event.set()
 
     def _build_system_message(self) -> dict | None:
         """构建当前轮次的 system message（每轮重建）。"""
-        content = SystemPromptBuilder.build(
+        content = build_system_prompt(
             self.state, self.working_memory, self.project_memory,
             context_window=self.config.context_window,
             skill_registry=self.skill_registry,
@@ -140,11 +145,13 @@ class AgentLoop:
             self.working_memory.todo_items = list(self.state.todo_items)
             self._refresh_project_memory_if_needed(name, args, result)
 
-            self.messages.append(result.to_tool_message(tc["id"]))
+            tc_id = tc.get("id") or f"call_{name}"
+            self.messages.append(result.to_tool_message(tc_id))
 
     def run(self, user_input: str) -> str:
         """执行一轮用户请求，返回最终助手回复文本。"""
         log.info("用户输入: %s", user_input[:120])
+        self._cancel_event.clear()
         self.messages.append({"role": "user", "content": user_input})
         self.working_memory.current_goal = user_input  # T-17：记录当前目标
         self.state.reset_steps()
@@ -152,6 +159,9 @@ class AgentLoop:
         tools = self.registry.to_openai_tools() or None
 
         while self.state.step_count < self.config.max_steps:
+            if self._cancel_event.is_set():
+                log.info("收到 ESC 取消信号，提前终止")
+                return "[用户已取消当前任务]"
             step = self.state.step_count + 1
 
             self._check_and_compress()

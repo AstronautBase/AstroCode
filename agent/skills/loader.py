@@ -6,10 +6,11 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from agent.core.logger import get_logger
+import logging
+
 from agent.skills.builtins import BUILTIN_SKILLS
 
-log = get_logger(__name__)
+log = logging.getLogger(__name__)
 
 _FRONTMATTER_RE = re.compile(r"^---\r?\n(.*?)\r?\n---\r?\n", re.DOTALL)
 

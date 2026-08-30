@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-from agent.core.logger import get_logger
-
-log = get_logger(__name__)
-
 # 每个内置 skill 包含 description 和 prompt 正文
 BUILTIN_SKILLS: dict[str, dict[str, str]] = {
     "commit": {

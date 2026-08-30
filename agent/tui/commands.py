@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from agent.core.logger import get_logger
+import logging
+
 from agent.core.state import AgentState, Mode
 
 if TYPE_CHECKING:
     from agent.skills.registry import SkillRegistry
 
-log = get_logger(__name__)
+log = logging.getLogger(__name__)
 
 COMMANDS = {
     "/mode": "切换执行模式：/mode [ask|plan|auto]",

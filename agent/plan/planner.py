@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from agent.core.logger import get_logger
+import logging
 
-log = get_logger(__name__)
+log = logging.getLogger(__name__)
 
 PLAN_SYSTEM = (
     "你是计划生成助手。用户提出任务后，你必须且只能返回如下 JSON，不包含任何其他内容：\n"

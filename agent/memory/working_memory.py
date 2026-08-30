@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 _MAX_ITEMS = 20
 _RECENT_DISPLAY: int = 10  # to_system_prompt_section() 中展示最近步骤数
@@ -80,15 +80,6 @@ class WorkingMemory:
         return "\n".join(lines)
 
     def to_dict(self) -> dict:
-        return {
-            "current_goal": self.current_goal,
-            "completed_steps": self.completed_steps,
-            "key_decisions": self.key_decisions,
-            "failed_attempts": self.failed_attempts,
-            "todo_items": self.todo_items,
-            "full_summary": self.full_summary,
-        }
+        return asdict(self)
 
-    @classmethod
-    def from_dict(cls, data: dict) -> "WorkingMemory":
-        return cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
+

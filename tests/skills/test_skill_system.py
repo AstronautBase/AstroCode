@@ -159,7 +159,7 @@ class TestLoadSkillTool:
 class TestSystemPromptBuilderWithSkills:
     def test_skill_index_appended_when_registry_provided(self, tmp_path):
         from agent.core.state import AgentState, Mode
-        from agent.memory.prompt_builder import SystemPromptBuilder
+        from agent.memory.prompt_builder import build_system_prompt
         from agent.memory.working_memory import WorkingMemory
 
         loader = SkillLoader()
@@ -168,16 +168,16 @@ class TestSystemPromptBuilderWithSkills:
 
         state = AgentState(mode=Mode.AUTO)
         wm = WorkingMemory()
-        prompt = SystemPromptBuilder.build(state, wm, skill_registry=reg)
+        prompt = build_system_prompt(state, wm, skill_registry=reg)
         assert "## 可用 Skills" in prompt
         assert "commit" in prompt
 
     def test_no_skill_section_when_registry_none(self):
         from agent.core.state import AgentState, Mode
-        from agent.memory.prompt_builder import SystemPromptBuilder
+        from agent.memory.prompt_builder import build_system_prompt
         from agent.memory.working_memory import WorkingMemory
 
         state = AgentState(mode=Mode.AUTO)
         wm = WorkingMemory()
-        prompt = SystemPromptBuilder.build(state, wm, skill_registry=None)
+        prompt = build_system_prompt(state, wm, skill_registry=None)
         assert "## 可用 Skills" not in prompt
