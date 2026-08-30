@@ -170,6 +170,47 @@ class TestToolExecutor:
         assert not asked, "plan 模式安全命令不应触发确认"
 
 
+class TestOnDecisionCallback:
+    def test_on_decision_called_on_ask_approved(self):
+        """ask 模式用户批准后，on_decision 以 'approved' 调用。"""
+        state = AgentState(mode=Mode.ASK)
+        registry = ToolRegistry()
+        registry.register("write_file", lambda path, content: ToolResult(status="ok", output=""), {"name": "write_file"})
+        decisions = []
+        ex = ToolExecutor(state, registry, on_decision=lambda v, a, s: decisions.append(v))
+        ex.execute("write_file", {"path": "x.txt", "content": "y"}, confirm_callback=lambda _: "y")
+        assert "approved" in decisions
+
+    def test_on_decision_called_on_ask_rejected(self):
+        """ask 模式用户拒绝后，on_decision 以 'rejected' 调用。"""
+        state = AgentState(mode=Mode.ASK)
+        registry = ToolRegistry()
+        registry.register("write_file", lambda path, content: ToolResult(status="ok", output=""), {"name": "write_file"})
+        decisions = []
+        ex = ToolExecutor(state, registry, on_decision=lambda v, a, s: decisions.append(v))
+        ex.execute("write_file", {"path": "x.txt", "content": "y"}, confirm_callback=lambda _: "n")
+        assert "rejected" in decisions
+
+    def test_on_decision_called_on_bash_trusted(self):
+        """危险 bash 命令选 'a' 后，on_decision 以 'trusted' 调用。"""
+        state = AgentState(mode=Mode.AUTO)
+        registry = ToolRegistry()
+        registry.register("bash", lambda command: ToolResult(status="ok", output=""), {"name": "bash"})
+        decisions = []
+        ex = ToolExecutor(state, registry, on_decision=lambda v, a, s: decisions.append(v))
+        ex.execute("bash", {"command": "rm -rf /tmp/x"}, confirm_callback=lambda _: "a")
+        assert "trusted" in decisions
+
+    def test_on_decision_none_does_not_crash(self):
+        """on_decision=None 时不报错。"""
+        state = AgentState(mode=Mode.ASK)
+        registry = ToolRegistry()
+        registry.register("write_file", lambda path, content: ToolResult(status="ok", output=""), {"name": "write_file"})
+        ex = ToolExecutor(state, registry, on_decision=None)
+        result = ex.execute("write_file", {"path": "x.txt", "content": "y"}, confirm_callback=lambda _: "y")
+        assert result.status == "ok"
+
+
 class TestToolResultToMessage:
     def test_ok_sends_output(self):
         r = ToolResult(status="ok", output="hello")
