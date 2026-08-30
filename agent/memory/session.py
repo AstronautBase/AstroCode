@@ -24,6 +24,7 @@ class Session:
     messages: list[dict] = field(default_factory=list)
     working_memory: WorkingMemory = field(default_factory=WorkingMemory)
     plan: dict | None = None
+    plan_path: str | None = None
     trusted_commands: list[str] = field(default_factory=list)
     todo_items: list[dict] = field(default_factory=list)
 
@@ -57,6 +58,7 @@ class SessionStore:
             "messages": session.messages,
             "working_memory": session.working_memory.to_dict(),
             "plan": session.plan,
+            "plan_path": session.plan_path,
             "trusted_commands": session.trusted_commands,
             "todo_items": session.todo_items,
         }

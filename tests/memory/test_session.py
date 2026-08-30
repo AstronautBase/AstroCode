@@ -104,3 +104,60 @@ def test_save_failure_does_not_raise(store, monkeypatch):
     monkeypatch.setattr(Path, "write_text", lambda *a, **kw: (_ for _ in ()).throw(OSError("disk full")))
     # 不应抛出异常
     store.save(session)
+
+
+def test_save_load_working_memory_events_roundtrip(store):
+    """新格式 working_memory.events 可序列化往返。"""
+    from agent.memory.working_memory import WorkingEvent
+    session = make_session()
+    session.working_memory.emit("FILE_CHANGED", {"path": "foo.py"})
+    store.save(session)
+    loaded = store.load(session.id)
+    assert len(loaded.working_memory.events) == 1
+    assert loaded.working_memory.events[0].type == "FILE_CHANGED"
+    assert "foo.py" in loaded.working_memory.changed_files
+
+
+def test_session_has_plan_path_field():
+    from agent.memory.session import Session
+    s = Session()
+    assert s.plan_path is None  # default
+
+
+def test_save_load_plan_path(store):
+    session = make_session()
+    session.plan_path = "docs/plans/PLAN_20260830_120000.md"
+    store.save(session)
+    loaded = store.load(session.id)
+    assert loaded.plan_path == "docs/plans/PLAN_20260830_120000.md"
+
+
+def test_load_old_session_without_plan_path(store, tmp_path):
+    """旧 JSON 中无 plan_path 字段时，加载后 plan_path 为 None。"""
+    import json
+    from pathlib import Path
+    old_data = {
+        "id": "sess_test_001",
+        "name": "old",
+        "created_at": "2026-01-01T00:00:00+00:00",
+        "updated_at": "2026-01-01T00:00:00+00:00",
+        "mode": "auto",
+        "messages": [],
+        "working_memory": {
+            "current_goal": "",
+            "completed_steps": [],
+            "key_decisions": [],
+            "failed_attempts": [],
+            "todo_items": [],
+            "full_summary": "",
+        },
+        "plan": None,
+        "trusted_commands": [],
+        "todo_items": [],
+    }
+    (store.dir / "sess_test_001.json").write_text(
+        json.dumps(old_data), encoding="utf-8"
+    )
+    loaded = store.load("sess_test_001")
+    assert loaded.plan_path is None
+    assert loaded.working_memory.current_goal == ""
