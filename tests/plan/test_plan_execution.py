@@ -105,39 +105,3 @@ class TestPlanTracker:
         tracker = PlanTracker(plan, on_update=lambda p: call_count.append(1))
         tracker.advance(1)
         assert len(call_count) == 1
-
-
-class TestPlanExecutionLogic:
-    """模拟 app.py 中的步骤失败判定逻辑，不依赖 TUI 层。"""
-
-    def _detect_step_failure(self, result_text: str, new_messages: list[dict]) -> bool:
-        """复现 app.py 中的失败判定逻辑。"""
-        reached_max = "最大步骤数" in result_text
-        tool_failed = any(
-            m.get("role") == "tool" and "[错误]" in m.get("content", "")
-            for m in new_messages
-        )
-        return reached_max or tool_failed
-
-    def test_success_step_not_failed(self):
-        result = "任务已完成"
-        msgs = [{"role": "tool", "content": "文件已写入"}]
-        assert not self._detect_step_failure(result, msgs)
-
-    def test_max_steps_triggers_failure(self):
-        result = "[已达到最大步骤数，任务中止]"
-        msgs = []
-        assert self._detect_step_failure(result, msgs)
-
-    def test_tool_error_triggers_failure(self):
-        result = "好的，我来尝试修复"
-        msgs = [{"role": "tool", "content": "[错误] 文件不存在：foo.txt"}]
-        assert self._detect_step_failure(result, msgs)
-
-    def test_tool_ok_no_failure(self):
-        result = "完成"
-        msgs = [
-            {"role": "assistant", "content": "我来写文件"},
-            {"role": "tool", "content": "path/to/file.txt"},
-        ]
-        assert not self._detect_step_failure(result, msgs)

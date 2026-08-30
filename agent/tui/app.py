@@ -479,9 +479,12 @@ class AstroApp:
 
     def make_confirm_callback(self) -> Callable[[str], str]:
         """阻塞 agent 线程，等待用户在输入框回复确认问题。"""
+        from rich.markup import escape
+
         def callback(prompt_text: str) -> str:
+            escaped = escape(prompt_text)
             self._emit_rich(
-                lambda c: c.print(f"[yellow]{prompt_text}[/yellow]")
+                lambda c: c.print(f"[yellow]{escaped}[/yellow]")
             )
             self._awaiting_confirm = True
             return self._confirm_queue.get()
@@ -507,6 +510,7 @@ class AstroApp:
             if self._state.mode == Mode.PLAN:
                 await loop.run_in_executor(None, lambda: self._handle_plan_mode(text))
             else:
+                self._loop.working_memory.reset_for_task(text)  # 新增
                 try:
                     await loop.run_in_executor(None, lambda: self._loop.run(text))
                 except LLMError as e:
@@ -650,49 +654,42 @@ class AstroApp:
                 break
             self._renderer.print_error("请输入 y / e / n")
 
-        # 注入计划上下文
-        plan_inject = (
-            f"（系统注入）：计划已确认。当前计划由 PlanTracker 管理，"
-            f"计划文件为 {plan_path}。请按当前步骤执行；"
-            f"完成修改后运行该步骤的验证命令，不要仅通过修改 Markdown checkbox 声明完成。"
-        )
-        self._loop.messages.append({"role": "system", "content": plan_inject})
+        # 重置任务级工作记忆
+        self._loop.working_memory.reset_for_task(user_input)
 
+        # 挂载 PlanTracker
         tracker = PlanTracker(plan, plan_path=plan_path, on_update=self._renderer.render_plan)
+        self._state.current_tracker = tracker
         self._state.current_plan = plan.to_dict()
         self._session.plan_path = str(plan_path)
 
+        # 启动第一步（渲染初始进度 ⚙1 ○2 ...）
+        if plan.steps:
+            plan.steps[0]["status"] = "running"
+            tracker.on_update(tracker.plan)
+
+        # 注入执行规则
+        plan_inject = (
+            "（系统注入）：计划已确认，正在执行中。请按步骤顺序执行，"
+            "完成每个步骤后立即调用 complete_step(step_id, status) 工具推进计划。"
+            "遇到无法完成的步骤，调用 complete_step(step_id, status='failed', note='原因')。"
+            "不要跳步或提前执行后续步骤。"
+        )
+        self._loop.messages.append({"role": "system", "content": plan_inject})
+
+        # 构造执行消息
+        steps_text = "\n".join(
+            f"步骤{s['id']}: {s['desc']}" for s in plan.steps
+        )
+        plan_msg = (
+            f"请执行以下计划：\n\n{steps_text}\n\n"
+            f"从步骤 {plan.steps[0]['id']} 开始，完成每步后调用 complete_step。"
+        )
+
         try:
-            while not tracker.is_complete():
-                step = tracker.current_step()
-                if step is None:
-                    break
-                tracker.start_step(step["id"])
-                _step = step
-                self._emit_rich(
-                    lambda c: c.print(
-                        f"\n[bold cyan]▶ 执行步骤 {_step['id']}[/bold cyan]: {_step['desc']}"
-                    )
-                )
-                msg_before = len(self._loop.messages)
-                result = self._loop.run(f"[步骤 {step['id']}] {step['desc']}")
-                self.append_output("\n")
-                new_msgs = self._loop.messages[msg_before:]
-                tool_failed = any(
-                    m.get("role") == "tool" and "[错误]" in m.get("content", "")
-                    for m in new_msgs
-                )
-                if "最大步骤数" in result or tool_failed:
-                    tracker.fail_step(step["id"])
-                    self._loop.messages.append({
-                        "role": "user",
-                        "content": f"步骤 {step['id']} 失败。请决定是否继续。",
-                    })
-                else:
-                    tracker.complete_step(step["id"])
-                tracker.write_markdown()  # 写回最新状态
+            self._loop.run(plan_msg)
         finally:
-            self._session.plan = plan.to_dict()
+            self._state.current_tracker = None
             self._state.current_plan = None
 
         self._renderer.print_status("计划执行完成")
@@ -744,6 +741,7 @@ def _build_registry(
         bash, edit_file, glob_tool, grep_tool,
         list_dir, read_file, todo_write, write_file,
     )
+    from agent.tools.verify import handler as verify_handler, SCHEMA as verify_schema
 
     registry = ToolRegistry()
     registry.register("read_file",  read_file.handler,  read_file.SCHEMA)
@@ -753,11 +751,15 @@ def _build_registry(
     registry.register("glob",       glob_tool.handler,  glob_tool.SCHEMA)
     registry.register("grep",       grep_tool.handler,  grep_tool.SCHEMA)
     registry.register("list_dir",   list_dir.handler,   list_dir.SCHEMA)
+    registry.register("verify_project", verify_handler, verify_schema)
     registry.register(
         "todo_write",
         todo_write.make_handler(state),
         todo_write.SCHEMA,
     )
+    from agent.tools.complete_step import SCHEMA as complete_step_schema
+    from agent.tools.complete_step import make_handler as make_complete_step
+    registry.register("complete_step", make_complete_step(state), complete_step_schema)
 
     # Skill 注册表
     skill_loader = SkillLoader()
@@ -933,16 +935,17 @@ def run() -> None:
             renderer._emit_rich(lambda c: c.print(f"  [dim]── 子 agent 执行完毕 {_icon}[/dim]"))
         else:
             renderer.on_tool_end(tool_name, result, status)
-        # todo_write 调用后刷新展示 todo 列表
+        # todo_write(add/complete/remove) 后显示剩余待完成项；list 本身已是列表，不重复
         if tool_name == "todo_write" and state.todo_items:
-            lines = [
-                f"  [{'x' if t['done'] else ' '}] {t['text']}"
-                for t in state.todo_items
-            ]
-            _lines = lines
-            renderer._emit_rich(
-                lambda c: c.print("📋 [bold]当前步骤[/bold]\n" + "\n".join(_lines) + "\n")
-            )
+            # 判断是否是 list 操作：结果行以 "[" 开头（即 [ ] 或 [x] 格式）
+            _is_list_result = result.lstrip().startswith("[")
+            if not _is_list_result:
+                pending = [t for t in state.todo_items if not t["done"]]
+                if pending:
+                    _lines = [f"  [ ] {t['text']}" for t in pending]
+                    renderer._emit_rich(
+                        lambda c: c.print("📋 [bold]待完成步骤[/bold]\n" + "\n".join(_lines) + "\n")
+                    )
 
     loop = AgentLoop(
         config=config,
