@@ -31,6 +31,8 @@ class FileChangePreview:
         except OSError:
             return PreviewResult("", 0, False, "not_found")
         new_content = old_content.replace(old_string, new_string, 1)
+        if new_content == old_content:
+            return PreviewResult("", 0, False, "not_found")
         return _make_diff(old_content, new_content)
 
     @staticmethod

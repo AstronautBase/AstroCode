@@ -173,6 +173,7 @@ class AgentLoop:
         """执行一轮用户请求，返回最终助手回复文本。"""
         log.info("用户输入: %s", user_input[:120])
         self._cancel_event.clear()
+        self._verify_injected = False  # 每轮重置，允许新任务触发验证门
         self.messages.append({"role": "user", "content": user_input})
         self.working_memory.current_goal = user_input  # T-17：记录当前目标
         self.state.reset_steps()

@@ -99,11 +99,12 @@ class Planner:
                 last_error = e
                 log.warning("计划解析失败（第 %d 次）: %s", attempt + 1, e)
                 if attempt < self.MAX_RETRIES - 1:
+                    assistant_msg = {"role": "assistant", "content": resp.get("content", "")}
                     retry_msg = {
                         "role": "user",
                         "content": "请只输出 Markdown 格式计划，以 '# 任务：...' 开头，步骤用 '- [ ] ' 格式。",
                     }
-                    resp = self.llm.chat(msgs + [resp, retry_msg], tools=None)
+                    resp = self.llm.chat(msgs + [assistant_msg, retry_msg], tools=None)
 
         raise ValueError(f"计划生成失败：{last_error}") from last_error
 
