@@ -6,10 +6,27 @@ from agent.memory.working_memory import WorkingMemory, WorkingEvent, _MAX_EVENTS
 
 
 def _ok(output: str = "ok") -> MagicMock:
-    r = MagicMock(); r.status = "ok"; r.output = output; r.error = ""; return r
+    r = MagicMock(); r.status = "ok"; r.output = output; r.error = ""; r.metadata = {}; return r
 
 def _err(error: str = "fail") -> MagicMock:
-    r = MagicMock(); r.status = "error"; r.output = ""; r.error = error; return r
+    r = MagicMock(); r.status = "error"; r.output = ""; r.error = error; r.metadata = {}; return r
+
+def _verified(status: str, kind: str = "test") -> MagicMock:
+    """模拟 verify_project 返回的 ToolResult（带 metadata）。"""
+    r = MagicMock()
+    r.status = "ok"
+    r.output = f"[验证] {status}"
+    r.error = ""
+    r.metadata = {
+        "kind": "verification",
+        "revision": 0,
+        "status": status,
+        "command": "pytest tests/" if kind == "test" else None,
+        "verification_kind": kind,
+        "summary": "3 passed" if status == "passed" else "1 failed",
+        "exit_code": 0 if status == "passed" else 1,
+    }
+    return r
 
 
 # ── emit / update ─────────────────────────────────────────────────────────────
@@ -48,16 +65,15 @@ def test_update_edit_file_emits_file_changed():
     wm.update("edit_file", {"path": "a.py"}, _ok())
     assert any(e.type == "FILE_CHANGED" for e in wm.events)
 
-def test_update_bash_test_pass_emits_test_passed():
+def test_update_bash_success_emits_cmd_executed():
     wm = WorkingMemory()
     wm.update("bash", {"command": "pytest tests/"}, _ok("1 passed"))
-    assert any(e.type == "TEST_PASSED" for e in wm.events)
+    assert any(e.type == "CMD_EXECUTED" for e in wm.events)
 
-def test_update_bash_test_fail_emits_test_failed():
+def test_update_bash_error_emits_tool_failed():
     wm = WorkingMemory()
-    r = _err("1 failed"); r.status = "error"
-    wm.update("bash", {"command": "pytest tests/"}, r)
-    assert any(e.type == "TEST_FAILED" for e in wm.events)
+    wm.update("bash", {"command": "pytest tests/"}, _err("1 failed"))
+    assert any(e.type == "TOOL_FAILED" for e in wm.events)
 
 def test_update_bash_non_test_emits_cmd_executed():
     wm = WorkingMemory()
@@ -69,11 +85,16 @@ def test_update_tool_error_emits_tool_failed():
     wm.update("read_file", {"path": "missing.txt"}, _err("not found"))
     assert any(e.type == "TOOL_FAILED" for e in wm.events)
 
-def test_update_test_error_emits_test_failed_not_tool_failed():
+def test_update_verify_project_emits_verified():
     wm = WorkingMemory()
-    wm.update("bash", {"command": "pytest tests/"}, _err("1 failed"))
+    wm.update("verify_project", {}, _verified("passed"))
+    assert any(e.type == "VERIFIED" for e in wm.events)
+
+def test_update_verify_project_failed_emits_verified():
+    wm = WorkingMemory()
+    wm.update("verify_project", {}, _verified("failed"))
     types = {e.type for e in wm.events}
-    assert "TEST_FAILED" in types
+    assert "VERIFIED" in types
     assert "TOOL_FAILED" not in types
 
 
@@ -97,28 +118,59 @@ def test_changed_files_survive_event_eviction():
         wm.update("bash", {"command": f"ls {i}"}, _ok())
     assert "important.py" in wm.changed_files
 
-def test_verification_status_updated_on_test_passed():
+def test_verification_status_updated_on_verified_passed():
     wm = WorkingMemory()
-    wm.update("bash", {"command": "pytest tests/"}, _ok("3 passed"))
+    wm.update("verify_project", {}, _verified("passed"))
     assert wm.verification_status == "passed"
 
-def test_verification_status_updated_on_test_failed():
+def test_verification_status_updated_on_verified_failed():
     wm = WorkingMemory()
-    wm.update("bash", {"command": "pytest tests/"}, _err("2 failed"))
+    wm.update("verify_project", {}, _verified("failed"))
     assert wm.verification_status == "failed"
 
-def test_last_test_set_on_test_result():
+def test_verification_status_not_applicable_becomes_skipped():
     wm = WorkingMemory()
-    wm.update("bash", {"command": "pytest tests/"}, _ok("5 passed"))
+    wm.update("verify_project", {}, _verified("not_applicable", "not_applicable"))
+    assert wm.verification_status == "skipped"
+
+def test_last_test_set_on_verified_result():
+    wm = WorkingMemory()
+    wm.update("verify_project", {}, _verified("passed"))
     assert wm.last_test is not None
     assert wm.last_test.get("cmd") == "pytest tests/"
 
 def test_last_test_survives_event_eviction():
     wm = WorkingMemory()
-    wm.update("bash", {"command": "pytest tests/"}, _ok("5 passed"))
+    wm.update("verify_project", {}, _verified("passed"))
     for i in range(_MAX_EVENTS + 5):
         wm.update("bash", {"command": f"ls {i}"}, _ok())
     assert wm.last_test is not None
+
+def test_file_changed_increments_current_revision():
+    wm = WorkingMemory()
+    assert wm.current_revision == 0
+    wm.update("write_file", {"path": "a.py"}, _ok())
+    assert wm.current_revision == 1
+    wm.update("edit_file", {"path": "b.py"}, _ok())
+    assert wm.current_revision == 2
+
+def test_verified_sets_verified_revision():
+    wm = WorkingMemory()
+    wm.update("write_file", {"path": "a.py"}, _ok())  # current_revision = 1
+    wm.update("verify_project", {}, _verified("passed"))
+    assert wm.verified_revision == 1
+
+def test_revision_gate_needs_verification_after_change():
+    wm = WorkingMemory()
+    wm.update("write_file", {"path": "a.py"}, _ok())  # current_revision = 1
+    # verified_revision = -1 < current_revision = 1 → needs verification
+    assert wm.verified_revision < wm.current_revision
+
+def test_revision_gate_clear_after_verify():
+    wm = WorkingMemory()
+    wm.update("write_file", {"path": "a.py"}, _ok())
+    wm.update("verify_project", {}, _verified("passed"))
+    assert wm.verified_revision >= wm.current_revision
 
 
 # ── derived methods ────────────────────────────────────────────────────────────
@@ -136,13 +188,15 @@ def test_recent_events_returns_last_n():
     assert len(recent) == 5
     assert recent[-1].data["path"] == "f14.py"
 
-def test_failed_attempts_returns_test_and_tool_failed():
+def test_failed_attempts_returns_verified_failed_and_tool_failed():
     wm = WorkingMemory()
-    wm.update("bash", {"command": "pytest"}, _err("fail"))
+    wm.update("write_file", {"path": "a.py"}, _ok())
+    wm.update("verify_project", {}, _verified("failed"))
     wm.update("read_file", {"path": "x.py"}, _err("not found"))
     fails = wm.failed_attempts()
     assert len(fails) == 2
-    assert all(e.type in ("TEST_FAILED", "TOOL_FAILED") for e in fails)
+    assert any(e.type == "VERIFIED" for e in fails)
+    assert any(e.type == "TOOL_FAILED" for e in fails)
 
 def test_key_decisions_returns_user_events():
     wm = WorkingMemory()
@@ -171,13 +225,15 @@ def test_to_system_prompt_includes_changed_files():
 
 def test_to_system_prompt_includes_test_status_passed():
     wm = WorkingMemory()
-    wm.update("bash", {"command": "pytest tests/"}, _ok("7 passed"))
+    wm.update("write_file", {"path": "a.py"}, _ok())
+    wm.update("verify_project", {}, _verified("passed"))
     section = wm.to_system_prompt_section()
     assert "通过" in section or "passed" in section.lower() or "✓" in section
 
 def test_to_system_prompt_includes_test_status_failed():
     wm = WorkingMemory()
-    wm.update("bash", {"command": "pytest tests/"}, _err("2 failed"))
+    wm.update("write_file", {"path": "a.py"}, _ok())
+    wm.update("verify_project", {}, _verified("failed"))
     section = wm.to_system_prompt_section()
     assert "失败" in section or "failed" in section.lower() or "✗" in section
 
@@ -249,7 +305,7 @@ def test_completion_summary_lists_changed_files():
 def test_completion_summary_shows_test_passed():
     wm = WorkingMemory()
     wm.update("write_file", {"path": "a.py"}, _ok())
-    wm.update("bash", {"command": "pytest tests/"}, _ok("3 passed"))
+    wm.update("verify_project", {}, _verified("passed"))
     summary = wm.completion_summary()
     assert "通过" in summary or "passed" in summary.lower() or "✓" in summary
 
@@ -258,3 +314,44 @@ def test_completion_summary_warns_no_tests_run():
     wm.update("write_file", {"path": "a.py"}, _ok())
     summary = wm.completion_summary()
     assert "⚠" in summary or "未运行" in summary or "尚未" in summary
+
+
+# ── reset_for_task ─────────────────────────────────────────────────────────
+
+def test_reset_for_task_clears_task_fields():
+    wm = WorkingMemory()
+    wm.update("write_file", {"path": "a.py"}, _ok())
+    wm.update("verify_project", {}, _verified("passed"))
+    wm.full_summary = "历史摘要"
+    wm.todo_items = [{"id": 1, "text": "旧任务", "done": False}]
+
+    wm.reset_for_task("新目标")
+
+    assert wm.current_goal == "新目标"
+    assert wm.changed_files == []
+    assert wm.current_revision == 0
+    assert wm.verified_revision == -1
+    assert wm.verification_status == "unknown"
+    assert wm.last_test is None
+    assert wm.events == []
+
+def test_reset_for_task_preserves_cross_task_fields():
+    wm = WorkingMemory()
+    wm.full_summary = "历史摘要"
+    wm.todo_items = [{"id": 1, "text": "旧任务", "done": False}]
+
+    wm.reset_for_task("新目标")
+
+    assert wm.full_summary == "历史摘要"
+    assert len(wm.todo_items) == 1
+
+def test_reset_for_task_allows_fresh_revision_tracking():
+    wm = WorkingMemory()
+    wm.update("write_file", {"path": "old.py"}, _ok())  # revision=1, verified=-1
+
+    wm.reset_for_task("新任务")
+    wm.update("write_file", {"path": "new.py"}, _ok())
+
+    assert wm.current_revision == 1
+    assert "new.py" in wm.changed_files
+    assert "old.py" not in wm.changed_files

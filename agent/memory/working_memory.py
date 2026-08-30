@@ -6,37 +6,17 @@ from datetime import datetime, timezone
 
 _MAX_EVENTS: int = 50
 _MAX_DISPLAY: int = 3  # prompt 中展示的最近决策/失败条数
-_TEST_PATTERNS = frozenset({
-    "pytest", "python -m pytest", "unittest",
-    "npm test", "cargo test", "go test", "make test",
-})
 
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-_TEST_SCRIPT_KEYWORDS = frozenset({"test", "validate", "check", "verify", "spec"})
-
-
-def _is_test_command(cmd: str) -> bool:
-    if any(p in cmd for p in _TEST_PATTERNS):
-        return True
-    # python path/to/validate_or_test_script.py → 也视为测试命令
-    import re
-    m = re.search(r'python\S*\s+(\S+\.py)', cmd)
-    if m:
-        script_name = m.group(1).lower().replace("\\", "/").split("/")[-1]
-        if any(k in script_name for k in _TEST_SCRIPT_KEYWORDS):
-            return True
-    return False
-
-
 @dataclass
 class WorkingEvent:
     seq: int
     timestamp: str
-    type: str  # FILE_READ/FILE_CHANGED/CMD_EXECUTED/TEST_PASSED/TEST_FAILED/TOOL_FAILED/USER_APPROVED/USER_REJECTED
+    type: str  # FILE_READ/FILE_CHANGED/CMD_EXECUTED/VERIFIED/TOOL_FAILED/USER_APPROVED/USER_REJECTED
     data: dict
 
 
@@ -49,6 +29,8 @@ class WorkingMemory:
     last_test: dict | None = None
     todo_items: list[dict] = field(default_factory=list)
     full_summary: str = ""
+    current_revision: int = 0    # 每次文件变更自增
+    verified_revision: int = -1  # 最近一次验证时的 revision；-1 = 从未验证
     _seq: int = field(default=0, repr=False)
 
     def _next_seq(self) -> int:
@@ -75,18 +57,15 @@ class WorkingMemory:
             path = event.data.get("path", "")
             if path and path not in self.changed_files:
                 self.changed_files.append(path)
-        elif event.type == "TEST_PASSED":
-            self.verification_status = "passed"
+            self.current_revision += 1
+        elif event.type == "VERIFIED":
+            rev = event.data.get("revision", self.current_revision)
+            status = event.data.get("status", "")
+            self.verified_revision = rev
+            self.verification_status = "skipped" if status == "not_applicable" else status
             self.last_test = {
-                "status": "passed",
-                "cmd": event.data.get("cmd", ""),
-                "summary": event.data.get("summary", ""),
-            }
-        elif event.type == "TEST_FAILED":
-            self.verification_status = "failed"
-            self.last_test = {
-                "status": "failed",
-                "cmd": event.data.get("cmd", ""),
+                "status": status,
+                "cmd": event.data.get("command") or "",
                 "summary": event.data.get("summary", ""),
             }
 
@@ -111,24 +90,23 @@ class WorkingMemory:
                 })
         elif tool_name == "bash":
             cmd = str(tool_args.get("command", ""))[:120]
-            if _is_test_command(cmd):
-                if result.status == "ok":
-                    summary = str(result.output)[-200:]
-                    self.emit("TEST_PASSED", {"cmd": cmd, "summary": summary})
-                else:
-                    summary = (str(result.error) or str(result.output))[-200:]
-                    self.emit("TEST_FAILED", {"cmd": cmd, "summary": summary})
+            if result.status == "ok":
+                self.emit("CMD_EXECUTED", {"cmd": cmd, "exit_code": 0})
             else:
-                if result.status == "ok":
-                    self.emit("CMD_EXECUTED", {
-                        "cmd": cmd,
-                        "exit_code": 0,
-                    })
-                else:
-                    self.emit("TOOL_FAILED", {
-                        "tool": "bash",
-                        "summary": str(result.error)[:120],
-                    })
+                self.emit("TOOL_FAILED", {
+                    "tool": "bash",
+                    "summary": str(result.error)[:120],
+                })
+        elif tool_name == "verify_project":
+            meta = getattr(result, "metadata", {})
+            if isinstance(meta, dict) and meta.get("kind") == "verification":
+                # 注入当前 revision（工具本身不知道 revision）
+                self.emit("VERIFIED", {**meta, "revision": self.current_revision})
+            elif result.status != "ok":
+                self.emit("TOOL_FAILED", {
+                    "tool": tool_name,
+                    "summary": str(result.error)[:120],
+                })
         else:
             if result.status != "ok":
                 self.emit("TOOL_FAILED", {
@@ -148,7 +126,11 @@ class WorkingMemory:
         return self.last_test
 
     def failed_attempts(self) -> list[WorkingEvent]:
-        fails = [e for e in self.events if e.type in ("TEST_FAILED", "TOOL_FAILED")]
+        fails = [
+            e for e in self.events
+            if e.type == "TOOL_FAILED"
+            or (e.type == "VERIFIED" and e.data.get("status") == "failed")
+        ]
         return fails[-5:]
 
     def key_decisions(self) -> list[WorkingEvent]:
@@ -187,7 +169,7 @@ class WorkingMemory:
             summary = self.last_test.get("summary", "")
             icon = "✓" if st == "passed" else "✗"
             status_text = "通过" if st == "passed" else "失败"
-            lines.append(f"\n测试状态：{icon} {cmd} — {status_text}（{summary[:80]}）")
+            lines.append(f"\n验证状态：{icon} {cmd} — {status_text}（{summary[:80]}）")
 
         decisions = self.key_decisions()
         if decisions:
@@ -227,12 +209,11 @@ class WorkingMemory:
             cmd = self.last_test.get("cmd", "")
             summary = self.last_test.get("summary", "")
             icon = "✓" if st == "passed" else "✗"
-            lines.append(f"\n测试结果：{icon} {cmd} — {summary[:100]}")
+            lines.append(f"\n验证结果：{icon} {cmd} — {summary[:100]}")
         else:
-            # 有 CMD_EXECUTED 记录说明跑过命令，只是不是标准测试框架
             ran_cmds = [e for e in self.events if e.type == "CMD_EXECUTED"]
             if ran_cmds:
-                lines.append("\n验证状态：已执行验证命令（未检测到标准测试框架输出）")
+                lines.append("\n验证状态：已执行命令（未进行结构化验证）")
             else:
                 lines.append("\n⚠ 尚未运行验证命令")
 
@@ -250,10 +231,19 @@ class WorkingMemory:
             "last_test": self.last_test,
             "todo_items": self.todo_items,
             "full_summary": self.full_summary,
+            "current_revision": self.current_revision,
+            "verified_revision": self.verified_revision,
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> WorkingMemory:
+        current_revision = data.get("current_revision", 0)
+        # 向后兼容：旧格式无 verified_revision，根据 verification_status 估算
+        _default_verified = (
+            current_revision
+            if data.get("verification_status") in ("passed", "skipped")
+            else -1
+        )
         wm = cls(
             current_goal=data.get("current_goal", ""),
             changed_files=list(data.get("changed_files", [])),
@@ -261,10 +251,11 @@ class WorkingMemory:
             last_test=data.get("last_test"),
             todo_items=list(data.get("todo_items", [])),
             full_summary=data.get("full_summary", ""),
+            current_revision=current_revision,
+            verified_revision=data.get("verified_revision", _default_verified),
         )
         raw_events = data.get("events", [])
         if raw_events:
-            # new format
             wm.events = [
                 WorkingEvent(
                     seq=e.get("seq", i),
@@ -275,6 +266,16 @@ class WorkingMemory:
                 for i, e in enumerate(raw_events)
             ]
             wm._seq = max((e.seq for e in wm.events), default=-1) + 1
-        # old format: completed_steps / failed_attempts — no crash, no-op conversion
-        # (summary text is already loaded via full_summary above)
+        # 旧格式 completed_steps/failed_attempts — 无异常，不做转换
         return wm
+
+    def reset_for_task(self, goal: str) -> None:
+        """重置任务级字段；保留跨任务状态（full_summary、todo_items）。"""
+        self.current_goal = goal
+        self.changed_files = []
+        self.current_revision = 0
+        self.verified_revision = -1
+        self.verification_status = "unknown"
+        self.last_test = None
+        self.events = []
+        self._seq = 0
