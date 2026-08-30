@@ -51,7 +51,7 @@ def parse_markdown_plan(text: str) -> Plan:
     goal = title_match.group(1).strip()
 
     # 提取步骤（- [ ] 或 - [x]）
-    step_lines = re.findall(r"^- \[[ xX!\?]\]\s+(.+)$", text, re.MULTILINE)
+    step_lines = re.findall(r"^- \[[ xX!]\]\s+(.+)$", text, re.MULTILINE)
     if not step_lines:
         raise ValueError("计划 Markdown 步骤列表为空，至少需要一个 '- [ ] ...' 步骤")
 
