@@ -27,6 +27,18 @@ _MODE_DESC: dict[str, str] = {
     "ask": "当前处于 ask 模式：每次写文件或执行命令前需要用户确认。",
 }
 
+_PLAN_STATUS_ICONS: dict[str, str] = {
+    "pending": "○", "running": "→", "done": "✓", "failed": "✗",
+}
+
+
+def _render_plan_progress(tracker) -> str:
+    lines = [f"## 当前计划进度（{tracker.plan.goal}）"]
+    for s in tracker.plan.steps:
+        icon = _PLAN_STATUS_ICONS.get(s.get("status", "pending"), "?")
+        lines.append(f"  {icon} 步骤{s['id']}: {s['desc']}")
+    return "\n".join(lines)
+
 
 def build_system_prompt(
     state: AgentState,
@@ -53,6 +65,9 @@ def build_system_prompt(
     mode_text = _MODE_DESC.get(state.mode.value, "")
     if mode_text:
         parts.append(f"\n## 当前模式\n{mode_text}")
+
+    if state.current_tracker is not None:
+        parts.append(f"\n{_render_plan_progress(state.current_tracker)}")
 
     wm_section = working_memory.to_system_prompt_section()
     if wm_section:
