@@ -265,49 +265,36 @@ system prompt（`PLAN_SYSTEM`）改为要求输出 Markdown：
 
 ### 3.5 AgentLoop 在 Plan 模式的启动
 
-plan 模式执行时，系统在**首轮 user message** 中注入计划文件引用：
+plan 模式执行时，系统在**首轮 user message** 中注入：
 
 ```
-（系统）：计划已生成，请读取 docs/plans/PLAN_xxx.md，
-按步骤执行，完成每步后用 edit_file 将该步骤的 `- [ ]` 改为 `- [x]`。
+（系统注入）：计划已确认，请读取 docs/plans/PLAN_xxx.md 了解任务方向，
+然后用 todo_write 列出具体执行步骤，再逐步执行并标记完成。
 ```
 
-同时 system prompt 的"当前模式"部分变为：
+**关键设计：计划文件是方向文档，`todo_write` 是执行跟踪。**  
+LLM 读取 Markdown 计划（理解目标）→ 自行拆分为具体步骤并用 `todo_write add` 创建 → 执行每步后 `todo_write complete`。
 
-```
-当前模式：plan
-计划文件：docs/plans/PLAN_20260830_143022.md（还剩 3 步未完成）
-```
-
-LLM 需要自己 `read_file` 读取计划文件，执行每步，再 `edit_file` 打勾。这完全利用已有工具，无需新增工具。
+`state.todo_items` 已经存在且被 WorkingMemory 和 Session 持久化，TUI 实时展示当前 todo 列表。这完全复用现有机制，无需新增工具。
 
 ### 3.6 PlanTracker 简化
 
-旧 `PlanTracker` 是步骤状态机（`pending/running/done/failed`）。新设计大幅简化：
+旧 `PlanTracker` 是步骤状态机（`pending/running/done/failed`）。新设计只需跟踪计划文件路径：
 
 ```python
 @dataclass
 class PlanTracker:
     plan_path: Path
 
-    def is_complete(self) -> bool:
-        """所有步骤已完成（无 `- [ ]`）。"""
+    def plan_content(self) -> str:
+        """读取计划文件内容（供注入 user message）。"""
         try:
-            return "- [ ]" not in self.plan_path.read_text(encoding="utf-8")
+            return self.plan_path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            return True
-
-    def uncompleted_count(self) -> int:
-        """剩余未完成步骤数。"""
-        try:
-            return self.plan_path.read_text(encoding="utf-8").count("- [ ]")
-        except FileNotFoundError:
-            return 0
+            return ""
 ```
 
-`prompt_builder.py` 调用 `tracker.uncompleted_count()` 在 system prompt 中显示剩余步骤数。
-
-旧的 `start_step()` / `complete_step()` / `fail_step()` / `current_step()` 方法**全部删除**。
+进度跟踪完全交给 `state.todo_items`（已有）。旧的 `start_step()` / `complete_step()` / `fail_step()` / `current_step()` / `is_complete()` 方法**全部删除**。
 
 ### 3.7 Session 字段更新
 
@@ -317,18 +304,31 @@ class PlanTracker:
 plan_path: str | None = None   # e.g., "docs/plans/PLAN_20260830_143022.md"
 ```
 
-`/resume` 恢复时，若 `plan_path` 存在且文件未完成，system prompt 自动带入计划文件引用。
+`/resume` 恢复时，若 `plan_path` 存在，system prompt 带入计划文件路径提示 LLM 继续工作。
 
-### 3.8 Auto 模式的计划支持
+### 3.8 Auto 模式与 Todo 步骤
 
-auto 模式**不强制生成计划文件**，但 system prompt 加入提示：
+auto 模式**不生成 Markdown 计划文件**，但 system prompt 提示 LLM 可以自行决定是否用 `todo_write` 管理步骤：
 
 ```
-对于多步骤复杂任务，建议先用 write_file 创建 docs/plans/PLAN_xxx.md
-列出执行步骤（使用 `- [ ]` 格式），再按计划执行并逐步打勾。
+对于多步骤复杂任务，建议先用 todo_write 列出执行步骤，再逐步完成并标记。
 ```
 
-LLM 自行判断是否需要创建计划文件。无需 TUI 层干预。
+无论 plan 还是 auto 模式，TUI 都实时展示 `state.todo_items`，效果等同于 Claude Code 的 "Update Todos" 面板。
+
+### 3.9 TUI Todo 展示改进
+
+当前 todo 项只在工具调用时显示为一次性输出。新设计：在 TUI 输出区的**固定区域**（输入栏上方或折叠面板）实时展示当前 `state.todo_items`，格式：
+
+```
+ 📋 当前步骤
+  [x] 读取 parser.py 了解现有结构
+  [x] 添加 ValueError 处理
+  [ ] 添加 TypeError 处理
+  [ ] 运行 pytest 验证
+```
+
+每次 `todo_write` 调用后自动刷新（无需滚动查看）。
 
 ---
 
@@ -420,23 +420,101 @@ else:
 
 ---
 
+---
+
+## 模块 6：结构化验证闭环
+
+### 6.1 当前问题
+
+主循环终止条件："LLM 不再发起 tool_call"。这只表明模型认为完成了，不表明代码实际可运行。修改了文件但没跑测试的情况下，系统也会正常退出。
+
+### 6.2 验证门（Verification Gate）
+
+在 `AgentLoop.run()` 中，**循环正常结束时**（非因超步数中止）检查 WorkingMemory：
+
+```python
+def _needs_verification(self) -> bool:
+    """有文件改动，但最后一次改动后没有测试通过事件。"""
+    events = self.working_memory.events
+    # 找最后一次 FILE_CHANGED
+    last_change_idx = max(
+        (i for i, e in enumerate(events) if e.type == "FILE_CHANGED"),
+        default=-1
+    )
+    if last_change_idx == -1:
+        return False  # 没有改动，不需要验证
+    # 找最后一次 FILE_CHANGED 之后是否有 TEST_PASSED
+    return not any(
+        e.type == "TEST_PASSED"
+        for e in events[last_change_idx + 1:]
+    )
+```
+
+若 `_needs_verification()` 为 True，注入一条 user 消息继续循环（最多注入 **1 次**，避免死循环）：
+
+```python
+VERIFY_PROMPT = (
+    "你已修改了以下文件：{files}。\n"
+    "在结束前，请运行相关测试验证改动正确，并给出完成报告：\n"
+    "修改文件列表、测试命令、测试结果、是否有未验证内容。"
+)
+```
+
+`_verify_injected: bool = False` 标志防止重复注入。
+
+### 6.3 完成报告展示
+
+循环最终结束（无论是否触发了验证门），TUI 根据 WorkingMemory 自动在输出末尾附加完成摘要：
+
+```
+─── 完成摘要 ──────────────────────────────────
+修改文件（2 个）：
+  • agent/tools/executor.py
+  • agent/memory/working_memory.py
+
+测试结果：✓ pytest tests/ — 17 个测试通过（0.4s）
+未验证修改：无
+───────────────────────────────────────────────
+```
+
+若 `modified_files()` 为空（纯查询任务），不展示摘要。  
+若 `last_test_result()` 为 None 且有改动，显示"⚠ 尚未运行测试"警告。
+
+### 6.4 实现位置
+
+- `AgentLoop.run()`：添加验证门逻辑（末尾约 10 行）
+- `AgentLoop._needs_verification()`：新增方法
+- `tui/app.py`：`_handle_agent_response()` 末尾附加完成摘要
+- 完成摘要的文本生成提取为 `working_memory.completion_summary() -> str`
+
+---
+
 ## 实现顺序与依赖关系
 
 ```
+【阶段 A：WorkingMemory 事件模型】
 1. working_memory.py      (WorkingEvent + 新结构 + 派生方法 + emit())
 2. executor.py            (on_decision 回调 + diff 预览)
-3. loop.py                (ToolExecutor 构造注入 on_decision)
-4. todo_write.py          (提取 make_handler(todo_items) 工厂函数)
-5. subagent/runner.py     (本地 todo 注册替换)
-6. plan/planner.py        (PLAN_SYSTEM 改为 Markdown 输出；generate() 返回 Path)
-7. plan/tracker.py        (简化为 PlanTracker(plan_path)，删除状态机方法)
-8. memory/session.py      (plan: dict|None → plan_path: str|None)
-9. memory/prompt_builder.py (计划文件剩余步骤数；auto 模式建议)
-10. tui/app.py            (plan 模式 TUI 流程：展示文件 → [y/e/n])
-11. tests/ 更新           (test_compressor.py + 新增 test_plan_tracker.py)
+3. loop.py                (ToolExecutor 构造注入 on_decision；验证门 + _needs_verification)
+4. tui/app.py             (completion_summary 展示)
+
+【阶段 B：Plan 模式重设计】
+5. plan/planner.py        (PLAN_SYSTEM 改为 Markdown 输出；generate() 返回 Path)
+6. plan/tracker.py        (简化为 PlanTracker(plan_path)，删除状态机方法)
+7. memory/session.py      (plan: dict|None → plan_path: str|None)
+8. memory/prompt_builder.py (plan_path 提示；auto 模式 todo 建议)
+9. tui/app.py             (plan 模式流程 + Todo 固定面板展示)
+
+【阶段 C：Subagent 隔离】
+10. todo_write.py         (提取 make_handler(todo_items) 工厂函数)
+11. subagent/runner.py    (本地 todo 注册替换)
+
+【阶段 D：测试更新】
+12. tests/memory/test_compressor.py  (适配新 WorkingMemory 结构)
+13. tests/plan/test_plan_tracker.py  (新增，测试简化后的 PlanTracker)
 ```
 
-第 1 步是其他所有步骤的基础，必须先完成并通过测试。步骤 6-10 是 Plan 模式改造，可以并行设计但需按序集成。
+阶段 A 是其他所有阶段的基础，必须先完成并通过测试。B/C 可以并行开发但 B 依赖 A 的 WorkingMemory 结构。
 
 ---
 
@@ -451,12 +529,19 @@ else:
 
 ## 成功标准
 
+**阶段 A**
 1. `pytest` 全部通过（当前 177 passed，不得减少）
 2. `WorkingMemory.events` 序列化后可通过 Session JSON 往返
 3. `to_system_prompt_section()` 输出包含 modified_files、test_result、key_decisions
-4. ask 模式下 write_file/edit_file 显示 diff 而非裸参数
-5. 子 agent 调用 todo_write 后，父 agent 的 todo_items 不变
-6. plan 模式：`Planner.generate()` 写出合法 Markdown 文件到 `docs/plans/`
-7. plan 模式：TUI 展示计划文件内容并支持 [y/e/n] 三种响应
-8. plan 模式：LLM 执行后，计划文件中的 `- [ ]` 被正确改为 `- [x]`（端到端验证）
-9. `PlanTracker.is_complete()` 在所有 `- [ ]` 消失后返回 True
+4. ask 模式下 write_file/edit_file 显示 unified diff
+5. 修改文件后 LLM 未跑测试就结束 → 验证门自动注入提示（注入仅一次）
+6. 完成摘要：有改动时自动展示修改文件 + 测试结果
+
+**阶段 B**
+7. `Planner.generate()` 写出合法 Markdown 文件到 `docs/plans/`（包含 `- [ ]` 格式步骤）
+8. TUI 展示计划文件内容并支持 `[y/e/n]` 三种响应
+9. plan 模式执行时，LLM 首轮收到计划文件引用 + todo_write 指引
+10. TUI 固定区域实时展示 `state.todo_items`
+
+**阶段 C**
+11. 子 agent 调用 todo_write 后，父 agent 的 todo_items 不变
