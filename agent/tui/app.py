@@ -576,13 +576,11 @@ class AstroApp:
     # ── Plan 模式 ─────────────────────────────────────────────────────────────
 
     def _handle_plan_mode(self, user_input: str) -> None:
-        """Plan 模式：生成计划 → 用户审批 → 逐步执行（在 agent 线程中）。"""
-        import json
+        """Plan 模式：生成 Markdown 计划 → 展示文件内容 → [y/e/n] → 执行。"""
         import os
         import subprocess
-        import tempfile
 
-        from agent.plan.planner import Planner
+        from agent.plan.planner import Planner, parse_markdown_plan
         from agent.plan.tracker import PlanTracker
 
         confirm = self.make_confirm_callback()
@@ -590,61 +588,79 @@ class AstroApp:
 
         self._renderer.print_status("正在生成计划...")
         try:
-            plan = planner.generate(user_input, self._loop.messages)
+            plan, plan_path = planner.generate(user_input, self._loop.messages)
         except ValueError as e:
             self._renderer.print_error(str(e))
             return
 
-        self._renderer.render_plan(plan)
+        # 展示计划文件内容（前 50 行）+ 路径
+        try:
+            file_lines = plan_path.read_text(encoding="utf-8").splitlines()
+            preview_lines = file_lines[:50]
+            preview = "\n".join(preview_lines)
+            if len(file_lines) > 50:
+                preview += f"\n... （仅显示前 50 行，共 {len(file_lines)} 行）"
+        except OSError:
+            preview = "(无法读取计划文件)"
+
+        self._emit_rich(
+            lambda c: c.print(f"\n[bold]计划文件：[/bold] {plan_path}\n\n[dim]{preview}[/dim]\n")
+        )
 
         while True:
-            choice = confirm("[y] 执行 / [n] 取消 / [e] 编辑").strip().lower()
+            choice = confirm("[y] 开始执行 / [e] 用编辑器打开后按 Enter 确认 / [n] 取消").strip().lower()
             if choice == "n":
                 self._renderer.print_status("已取消计划")
                 return
             if choice == "e":
-                fd, tmp = tempfile.mkstemp(suffix=".json")
-                tmp_file = Path(tmp)
-                try:
-                    os.close(fd)
-                    tmp_file.write_text(
-                        json.dumps(plan.to_dict(), ensure_ascii=False, indent=2),
-                        encoding="utf-8",
+                editor = os.environ.get("EDITOR", "notepad" if os.name == "nt" else "vi")
+
+                def _run_editor() -> None:
+                    rc = subprocess.call([editor, str(plan_path)])
+                    if rc != 0:
+                        raise RuntimeError(f"编辑器退出码 {rc}")
+
+                if self._pt_loop:
+                    fut = asyncio.run_coroutine_threadsafe(
+                        self._pt_app.run_in_terminal(_run_editor), self._pt_loop
                     )
-                    editor = os.environ.get("EDITOR", "notepad" if os.name == "nt" else "vi")
+                    try:
+                        fut.result()
+                    except RuntimeError as e:
+                        self._renderer.print_error(str(e))
+                        continue
 
-                    def _run_editor() -> None:
-                        rc = subprocess.call([editor, str(tmp_file)])
-                        if rc != 0:
-                            raise RuntimeError(f"编辑器退出码 {rc}")
-
-                    if self._pt_loop:
-                        fut = asyncio.run_coroutine_threadsafe(
-                            self._pt_app.run_in_terminal(_run_editor), self._pt_loop
-                        )
-                        try:
-                            fut.result()
-                        except RuntimeError as e:
-                            self._renderer.print_error(str(e))
-                            continue
-
-                    from agent.plan.planner import Plan
-                    data = json.loads(tmp_file.read_text(encoding="utf-8"))
-                    plan = Plan.from_dict(data)
-                    self._renderer.render_plan(plan)
-                except (json.JSONDecodeError, KeyError) as e:
-                    self._renderer.print_error(f"JSON 格式错误：{e}")
-                except FileNotFoundError as e:
-                    self._renderer.print_error(f"编辑器未找到：{e}")
-                finally:
-                    tmp_file.unlink(missing_ok=True)
+                # 用户编辑后重新解析文件
+                try:
+                    new_text = plan_path.read_text(encoding="utf-8")
+                    plan = parse_markdown_plan(new_text)
+                except (ValueError, OSError) as e:
+                    self._renderer.print_error(f"计划文件解析失败：{e}")
+                    continue
+                # 展示更新后的文件
+                try:
+                    updated_preview = "\n".join(new_text.splitlines()[:50])
+                    self._emit_rich(
+                        lambda c: c.print(f"\n[dim]{updated_preview}[/dim]\n")
+                    )
+                except Exception:
+                    pass
                 continue
             if choice == "y":
                 break
-            self._renderer.print_error("请输入 y / n / e")
+            self._renderer.print_error("请输入 y / e / n")
 
-        tracker = PlanTracker(plan, on_update=self._renderer.render_plan)
+        # 注入计划上下文
+        plan_inject = (
+            f"（系统注入）：计划已确认。当前计划由 PlanTracker 管理，"
+            f"计划文件为 {plan_path}。请按当前步骤执行；"
+            f"完成修改后运行该步骤的验证命令，不要仅通过修改 Markdown checkbox 声明完成。"
+        )
+        self._loop.messages.append({"role": "system", "content": plan_inject})
+
+        tracker = PlanTracker(plan, plan_path=plan_path, on_update=self._renderer.render_plan)
         self._state.current_plan = plan.to_dict()
+        self._session.plan_path = str(plan_path)
 
         try:
             while not tracker.is_complete():
@@ -652,9 +668,10 @@ class AstroApp:
                 if step is None:
                     break
                 tracker.start_step(step["id"])
+                _step = step
                 self._emit_rich(
                     lambda c: c.print(
-                        f"\n[bold cyan]▶ 执行步骤 {step['id']}[/bold cyan]: {step['desc']}"
+                        f"\n[bold cyan]▶ 执行步骤 {_step['id']}[/bold cyan]: {_step['desc']}"
                     )
                 )
                 msg_before = len(self._loop.messages)
@@ -673,6 +690,7 @@ class AstroApp:
                     })
                 else:
                     tracker.complete_step(step["id"])
+                tracker.write_markdown()  # 写回最新状态
         finally:
             self._session.plan = plan.to_dict()
             self._state.current_plan = None
@@ -915,6 +933,16 @@ def run() -> None:
             renderer._emit_rich(lambda c: c.print(f"  [dim]── 子 agent 执行完毕 {_icon}[/dim]"))
         else:
             renderer.on_tool_end(tool_name, result, status)
+        # todo_write 调用后刷新展示 todo 列表
+        if tool_name == "todo_write" and state.todo_items:
+            lines = [
+                f"  [{'x' if t['done'] else ' '}] {t['text']}"
+                for t in state.todo_items
+            ]
+            _lines = lines
+            renderer._emit_rich(
+                lambda c: c.print("📋 [bold]当前步骤[/bold]\n" + "\n".join(_lines) + "\n")
+            )
 
     loop = AgentLoop(
         config=config,
