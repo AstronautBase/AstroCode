@@ -22,6 +22,8 @@ def _get_width() -> int:
 
 def _rich_to_ansi(fn: Callable[[Console], None], width: int | None = None) -> str:
     """将 Rich 渲染内容转为带 ANSI 转义码的字符串。"""
+    # Rich 不直接控制 prompt_toolkit 的输出窗口，而是先渲染到内存字符串，
+    # 再由 AstroApp 统一追加，避免两个终端渲染系统争用 stdout。
     buf = StringIO()
     cap = Console(file=buf, force_terminal=True, width=width or _get_width())
     fn(cap)
@@ -71,6 +73,7 @@ class Renderer:
 
     def on_token(self, token: str) -> None:
         """接收流式 token，直接追加到输出缓冲。"""
+        # 这是注入 AgentLoop 的回调；loop 只发事件，不依赖 prompt_toolkit/Rich。
         self._emit(token)
 
     def on_tool_start(self, tool_name: str, args: dict) -> None:
@@ -84,6 +87,7 @@ class Renderer:
 
     def on_tool_end(self, tool_name: str, result: str, status: str = "ok") -> None:
         """工具调用结束，渲染状态面板。"""
+        # 完整结果仍保存在 messages，这里截断仅影响屏幕展示，避免大文件输出刷屏。
         icon = "[green]✓[/green]" if status == "ok" else "[red]✗[/red]"
         preview = _truncate_result(result)
         self._emit_rich(

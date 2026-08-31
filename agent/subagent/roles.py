@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+# 角色模板只改变子 agent 的行为重点，不改变其工具和主循环实现。
 BUILTIN_ROLES: dict[str, str] = {
     "code_review": """\
 你是一位严格的代码审查员（code_review）。
@@ -37,6 +38,7 @@ def build_system_prompt(
     - role 为 None 时生成通用 system prompt
     - context 非空时追加"背景信息：{context}"
     """
+    # 先确定角色，再追加目标和背景；目标是每个子 agent 都必须看到的核心约束。
     if role is not None:
         role_prompt = BUILTIN_ROLES[role]
         parts = [role_prompt.strip()]

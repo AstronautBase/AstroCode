@@ -20,11 +20,12 @@ _MAX_SUMMARY_CHARS: int = 500   # 摘要字符上限
 
 
 def estimate_tokens(messages: list[dict]) -> int:
-    """粗略估算 token 数（字符数 / 3）。"""
+    """粗略估算 token 数（字符数 / 3），用于预算决策而非计费。"""
     return len(json.dumps(messages, ensure_ascii=False)) // 3
 
 
 def should_compress(messages: list[dict], config: Config) -> bool:
+    """当消息估算长度超过 context_window 的预算比例时触发压缩。"""
     budget = int(config.context_window * config.context_budget_ratio)
     return estimate_tokens(messages) > budget
 
@@ -44,6 +45,8 @@ def compress(
         # 消息太少，无需压缩；仍返回副本以保持接口一致
         return list(messages), working_memory
 
+    # 摘要旧历史并原样保留最近窗口；近期消息通常包含当前工具调用链，
+    # 直接截断会让模型失去正在执行任务的上下文。
     old_messages = messages[:-RECENT_KEEP]
     recent_messages = messages[-RECENT_KEEP:]
 
@@ -65,6 +68,7 @@ def compress(
 
     original_tokens = estimate_tokens(messages)
 
+    # 摘要请求不带 tools，避免模型把“总结”误判成需要执行工具的任务。
     response = llm_client.chat(summary_prompt)
     summary = response.get("content", "")
 

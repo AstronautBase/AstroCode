@@ -25,6 +25,8 @@ COMMANDS = {
 
 
 class CommandRouter:
+    """处理本地控制命令，避免会话管理等操作被误送给 LLM。"""
+
     def __init__(
         self,
         state: AgentState,
@@ -63,6 +65,8 @@ class CommandRouter:
         cmd = parts[0].lower()
         args = parts[1] if len(parts) > 1 else ""
 
+        # 普通斜杠命令在本地完成并返回 True；动态 skill 返回文本，由 TUI
+        # 继续交给 AgentLoop。返回值类型就是两条数据路径的分界。
         method_name = self._HANDLERS.get(cmd)
         if method_name:
             getattr(self, method_name)(args)
@@ -156,7 +160,8 @@ class CommandRouter:
                     self.renderer.print_status("\n".join(lines) + "\n用 /resume <id> 尝试其他会话。")
             return
 
-        # 恢复状态
+        # 恢复时替换主循环和共享 State 的内容，而不是新建 AgentLoop；TUI、
+        # 回调和工具注册表仍沿用当前进程中的实例。
         self.loop.messages = session.messages
         self.loop.working_memory = session.working_memory
         self.state.session_id = session.id
@@ -209,6 +214,7 @@ class CommandRouter:
             self.renderer.print_status(f"摘要内容：{new_wm.full_summary[:200]}...")
 
     def _cmd_clear(self, args: str) -> None:
+        # /clear 只清空 L1 对话，不删除磁盘文件，也不重置 L2/L3 记忆。
         self.loop.messages.clear()
         self.renderer.print_status("对话历史已清空。")
 

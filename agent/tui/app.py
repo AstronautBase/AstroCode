@@ -482,6 +482,8 @@ class AstroApp:
         from rich.markup import escape
 
         def callback(prompt_text: str) -> str:
+            # AgentLoop 在 executor 线程中运行，因此可以阻塞等待 Queue；主事件
+            # 循环仍负责刷新界面和接收用户输入，不会冻结 TUI。
             escaped = escape(prompt_text)
             self._emit_rich(
                 lambda c: c.print(f"[yellow]{escaped}[/yellow]")
@@ -496,6 +498,7 @@ class AstroApp:
         """异步分发：命令路由 / Agent 执行 / 后处理。"""
         loop = asyncio.get_event_loop()
 
+        # 先走本地命令路由；只有 /skill 返回的 prompt 文本会继续进入 LLM。
         if self._router.is_command(text):
             cmd_result = await loop.run_in_executor(None, lambda: self._router.dispatch(text))
             if isinstance(cmd_result, str) and cmd_result:
@@ -512,6 +515,8 @@ class AstroApp:
             else:
                 self._loop.working_memory.reset_for_task(text)  # 新增
                 try:
+                    # LLM/工具执行可能阻塞，放入 executor 后 prompt_toolkit 事件循环
+                    # 仍能处理流式刷新、ESC 和确认输入。
                     await loop.run_in_executor(None, lambda: self._loop.run(text))
                 except LLMError as e:
                     self._emit_rich(
@@ -611,6 +616,8 @@ class AstroApp:
             lambda c: c.print(f"\n[bold]计划文件：[/bold] {plan_path}\n\n[dim]{preview}[/dim]\n")
         )
 
+        # Markdown 是审批边界：用户可以直接接受、打开编辑后重新解析，或取消；
+        # 只有解析成功且明确选择 y 后才创建运行时 PlanTracker。
         while True:
             choice = confirm("[y] 开始执行 / [e] 用编辑器打开后按 Enter 确认 / [n] 取消").strip().lower()
             if choice == "n":
@@ -657,7 +664,8 @@ class AstroApp:
         # 重置任务级工作记忆
         self._loop.working_memory.reset_for_task(user_input)
 
-        # 挂载 PlanTracker
+        # tracker 挂到共享 state 后，prompt builder 和 complete_step 工具都能
+        # 访问同一个权威步骤状态。
         tracker = PlanTracker(plan, plan_path=plan_path, on_update=self._renderer.render_plan)
         self._state.current_tracker = tracker
         self._state.current_plan = plan.to_dict()
@@ -709,6 +717,7 @@ class AstroApp:
 
 def _sync_session_state(session, state: AgentState, loop: AgentLoop) -> None:
     """将运行时状态同步到 session 对象，供持久化使用。"""
+    # Session 是持久化快照，不是运行时权威；保存前从 State/Loop 集中复制。
     session.id = state.session_id
     session.name = state.session_name
     session.mode = state.mode.value
@@ -744,6 +753,8 @@ def _build_registry(
     )
     from agent.tools.verify import handler as verify_handler, SCHEMA as verify_schema
 
+    # 所有工具都在装配层集中注册：core 只依赖抽象 Registry，不反向 import
+    # 具体工具，也不会与 TUI 形成循环依赖。
     registry = ToolRegistry()
     registry.register("read_file",  read_file.handler,  read_file.SCHEMA)
     registry.register("write_file", write_file.handler, write_file.SCHEMA)
@@ -905,6 +916,8 @@ def run() -> None:
         import subprocess
         subprocess.run(["chcp", "65001"], shell=True, capture_output=True)
 
+    # Composition root：从这里开始创建唯一的共享 Config、State、LLM、Registry、
+    # AgentLoop、Session 和 TUI，再通过构造参数/回调连接各层。
     config = Config.from_env()
     setup_logging(config.log_level)
     log.info(
@@ -976,6 +989,8 @@ def run() -> None:
 
     app = AstroApp(config, state, loop, router, renderer, store, session)
     renderer.set_app(app)
+    # AstroApp 创建后才能生成依赖输入队列的确认回调，再反向注入父子 agent；
+    # confirm_ref 解决注册工具时 App 尚未构造完成的时序问题。
     cb = app.make_confirm_callback()
     loop._confirm_callback = cb
     confirm_ref[0] = cb   # 子 agent 通过 confirm_ref 继承同一回调

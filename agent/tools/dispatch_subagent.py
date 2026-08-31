@@ -76,13 +76,14 @@ def make_handler(
     def _noop_tool_end(n: str, r: str, s: str) -> None:
         pass
 
+    # 闭包绑定父级 LLM、注册表、回调和深度，工具调用时只需提供任务参数。
     def handler(
         goal: str,
         role: str | None = None,
         context: str | None = None,
         max_steps: int = 20,
     ) -> ToolResult:
-        # 验证 role
+        # 先校验角色，避免在 build_system_prompt 中因未知 key 产生未解释异常。
         if role is not None and role not in BUILTIN_ROLES:
             available = ", ".join(BUILTIN_ROLES.keys())
             return ToolResult(
@@ -110,6 +111,8 @@ def make_handler(
         )
 
         try:
+            # Runner 内部负责隔离 state/todo 和执行深度；工具层只负责把结果
+            # 转成主循环可处理的 ToolResult。
             result_text = runner.run(goal)
         except RuntimeError as e:
             return ToolResult(status="error", output="", error=str(e))

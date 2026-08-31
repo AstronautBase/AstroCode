@@ -27,6 +27,8 @@ log = logging.getLogger(__name__)
 
 
 class AgentLoop:
+    """协调 LLM、工具执行器、工作记忆和终止条件的单轮 Agent 引擎。"""
+
     def __init__(
         self,
         config: Config,
@@ -95,7 +97,9 @@ class AgentLoop:
         return {"role": "system", "content": content} if content else None
 
     def _run_once(self, messages: list[dict], tools: list[dict] | None) -> tuple[str, list[dict]]:
-        """运行一轮 LLM 流式调用，返回 (text, tool_calls)，并触发 on_token 回调。"""
+        """运行一轮 LLM 流式调用，分离文本与完整 tool_call。"""
+        # LLMClient 已负责把分片 tool_call 合并；这里仅按类型收集，并把文本
+        # 即时转发给 TUI，因此 core 不需要依赖具体渲染实现。
         text_parts: list[str] = []
         tool_calls: list[dict] = []
         try:
@@ -146,6 +150,8 @@ class AgentLoop:
 
     def _execute_tool_calls(self, tool_calls: list[dict]) -> None:
         """执行本轮所有工具调用，将结果追加到 messages。"""
+        # 一轮回复可能包含多个并行调用；每个调用都独立经过权限门、记忆更新
+        # 和结果回写，最后由下一轮 LLM 同时看到全部结果。
         for tc in tool_calls:
             try:
                 name, args = self._parse_tool_call(tc)
@@ -174,6 +180,8 @@ class AgentLoop:
 
     def run(self, user_input: str) -> str:
         """执行一轮用户请求，返回最终助手回复文本。"""
+        # messages 是 L1 原始历史；working_memory 是 L2 摘要状态；project_memory
+        # 是 L3 项目背景。三者在每轮调用前组合，但只有 messages 会持续追加。
         log.info("用户输入: %s", user_input[:120])
         self._cancel_event.clear()
         self._verify_injected = False  # 每轮重置，允许新任务触发验证门
@@ -183,16 +191,21 @@ class AgentLoop:
 
         tools = self.registry.to_openai_tools() or None
 
+        # 每次循环代表一次“请求 LLM →（可能）执行工具”的推理步。没有工具调用
+        # 时表示模型认为任务可以用当前文本结束；MAX_STEPS 是防死循环兜底。
         while self.state.step_count < self.config.max_steps:
             if self._cancel_event.is_set():
                 log.info("收到 ESC 取消信号，提前终止")
                 return "[用户已取消当前任务]"
             step = self.state.step_count + 1
 
+            # 压缩发生在请求 LLM 之前，保证本轮发送的历史不会超过预算。
             self._check_and_compress()
 
             # 每轮重建 system message（含最新工作记忆）
             sys_msg = self._build_system_message()
+            # system message 每轮临时放在最前面，不写入 self.messages，因而能
+            # 反映刚刚发生的工具结果、验证状态和计划进度。
             effective_messages = ([sys_msg] + self.messages) if sys_msg else list(self.messages)
 
             log.debug("step=%d 消息数=%d 调用 LLM", step, len(effective_messages))
@@ -205,7 +218,8 @@ class AgentLoop:
 
             if not tool_calls:
                 log.info("step=%d 无工具调用，循环终止。回复长度=%d", step, len(text))
-                # 验证门：有改动且未验证时，最多注入一次
+                # 验证门：模型本轮已停止调用工具，但若有未验证改动，则追加一条
+                # 用户级要求，强制再跑一轮 verify_project；每个请求最多注入一次。
                 if self._needs_verification():
                     VERIFY_PROMPT = (
                         "[系统验证要求]\n"
@@ -220,6 +234,8 @@ class AgentLoop:
                     continue  # 继续 while 循环
                 return text
 
+            # 有工具调用时不能直接返回文本：先执行并追加 role=tool 结果，下一轮
+            # LLM 才能基于真实执行结果继续推理。
             log.debug("step=%d 工具调用数=%d", step, len(tool_calls))
             self._execute_tool_calls(tool_calls)
 

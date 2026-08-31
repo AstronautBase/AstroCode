@@ -30,6 +30,8 @@ def make_handler(store):
     返回绑定了 store 的 handler。
     store 可以是有 .todo_items 属性的 AgentState（向后兼容），也可以是直接的 list[dict]（子 agent 隔离使用）。
     """
+    # 闭包在装配阶段绑定 todo 的所有者：父 agent 使用 AgentState，子 agent
+    # 使用独立 list。对模型暴露的 handler 签名因此无需感知状态来源。
     if hasattr(store, "todo_items"):
         def _get() -> list:
             return store.todo_items
@@ -110,6 +112,7 @@ def make_handler(store):
     }
 
     def handler(action: str, items: list | None = None) -> ToolResult:
+        # 单一入口按 action 分派，schema 的 enum 与内部操作可以直接对应。
         try:
             fn = _dispatch.get(action)
             if fn is None:

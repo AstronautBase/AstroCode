@@ -16,6 +16,7 @@ SESSIONS_DIR = Path("sessions")
 
 @dataclass
 class Session:
+    """可持久化的完整会话：原始消息、L2 记忆、计划和授权状态。"""
     id: str = field(default_factory=lambda: f"sess_{datetime.now().strftime('%Y%m%d')}_{uuid.uuid4().hex[:6]}")
     name: str = ""
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
@@ -41,12 +42,15 @@ class SessionSummary:
 
 
 class SessionStore:
+    """以一个 JSON 文件对应一个会话的轻量存储。"""
+
     def __init__(self, sessions_dir: Path = SESSIONS_DIR):
         self.dir = sessions_dir
         self.dir.mkdir(exist_ok=True)
 
     def save(self, session: Session) -> None:
         """序列化 Session 到 {id}.json，写入失败时打印警告。"""
+        # touch 在保存边界更新时间；调用方无需在每次消息或工具变更时手动维护。
         session.touch()
         path = self.dir / f"{session.id}.json"
         data = {
@@ -115,6 +119,7 @@ class SessionStore:
 
     def _parse(self, path: Path) -> Session:
         """从 JSON 文件解析 Session 对象。"""
+        # working_memory 单独交给 from_dict 处理，集中兼容事件模型的历史格式。
         data = json.loads(path.read_text(encoding="utf-8"))
         wm_data = data.pop("working_memory", {})
         fields = {k: v for k, v in data.items() if k in Session.__dataclass_fields__}

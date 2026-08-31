@@ -26,9 +26,11 @@ SCHEMA: dict = {
 
 
 def make_handler(skill_registry: "SkillRegistry"):
-    """工厂函数：返回绑定了 skill_registry 的 handler 闭包。"""
+    """工厂函数：返回绑定 registry 的 handler，保持工具接口无全局状态。"""
 
     def handler(name: str) -> ToolResult:
+        # 工具层只负责把 KeyError 转成模型可理解的 ToolResult；不存在的
+        # skill 不应让 AgentLoop 因异常中断。
         try:
             content = skill_registry.get_content(name)
         except KeyError:

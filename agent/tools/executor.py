@@ -31,12 +31,14 @@ DANGEROUS_PATTERNS: frozenset[str] = frozenset({
 
 @dataclass
 class ToolResult:
+    """工具执行的统一结果协议，供执行器、主循环和消息转换共同使用。"""
     status: str       # "ok" | "error"
     output: str       # 正常输出内容（含 stderr/exit_code）
     error: str = ""   # 错误描述（status=="error" 时非空）
     metadata: dict = field(default_factory=dict)  # 结构化元数据（如验证结果）
 
     def to_tool_message(self, tool_call_id: str) -> dict:
+        # 错误也必须回传给模型，让模型自行修正参数或选择替代方案。
         if self.status == "ok":
             content = self.output
         else:
@@ -50,6 +52,8 @@ class ToolResult:
 
 
 class ToolExecutor:
+    """执行工具前统一经过权限检查，执行异常则封装为 ToolResult。"""
+
     def __init__(
         self,
         state: AgentState,
@@ -67,6 +71,7 @@ class ToolExecutor:
         confirm_callback: ConfirmCallback | None = None,
     ) -> ToolResult:
         """执行工具，先过权限门。confirm_callback(prompt) -> "y"/"a"/"n"。"""
+        # 权限门放在 handler 之前，确保具体工具不能绕过安全检查。
         entry = self.registry.get(tool_name)
         if entry is None:
             return ToolResult(status="error", output="", error=f"未知工具: {tool_name}")
@@ -82,6 +87,7 @@ class ToolExecutor:
         try:
             return entry.handler(**arguments)
         except Exception as e:
+            # 工具错误是可恢复结果，交给模型在下一轮处理，而不是打断主循环。
             return ToolResult(status="error", output="", error=str(e))
 
     def _check_ask_mode_permission(
@@ -91,6 +97,7 @@ class ToolExecutor:
         confirm_callback: ConfirmCallback | None,
     ) -> ToolResult | None:
         """ask 模式下对写操作工具进行确认，返回拒绝结果或 None（放行）。"""
+        # 这是 ASK 专属的逐次写操作确认；AUTO/PLAN 的危险 bash 由下一个门处理。
         if self.state.mode != Mode.ASK or tool_name not in _WRITE_TOOLS:
             return None
         if confirm_callback is None:
@@ -140,6 +147,7 @@ class ToolExecutor:
         confirm_callback: ConfirmCallback | None,
     ) -> ToolResult | None:
         """auto/plan 模式下对危险 bash 命令进行分级确认，返回拒绝结果或 None（放行）。"""
+        # PLAN 执行阶段仍是 PLAN，因此危险命令检查必须覆盖 AUTO 和 PLAN。
         if tool_name != "bash" or self.state.mode not in (Mode.AUTO, Mode.PLAN):
             return None
         cmd = arguments.get("command", "")
@@ -168,5 +176,5 @@ class ToolExecutor:
         return [key for key in DANGEROUS_PATTERNS if key in command]
 
     def _is_trusted(self, matched: list[str]) -> bool:
-        """若所有命中模式均已信任，返回 True。"""
+        """仅当命令命中的每一种危险模式都已被用户信任时才放行。"""
         return all(p in self.state.trusted_commands for p in matched)

@@ -17,6 +17,7 @@ _FRONTMATTER_RE = re.compile(r"^---\r?\n(.*?)\r?\n---\r?\n", re.DOTALL)
 
 @dataclass
 class SkillEntry:
+    """Skill 的轻量索引项；正文延迟加载，内置 skill 用 path=None 表示。"""
     name: str
     description: str
     path: Path | None  # None 表示内置 skill（content 存于 builtins）
@@ -33,6 +34,8 @@ class SkillLoader:
         扫描 skill 目录，返回 name -> SkillEntry 映射。
         项目级同名 skill 覆盖全局，全局覆盖内置。
         """
+        # 先建立最低优先级的内置项，再依次扫描全局和项目目录；同名赋值
+        # 即覆盖旧项，因此扫描顺序直接表达了优先级。
         entries: dict[str, SkillEntry] = {}
 
         # 内置 skill（最低优先级）
@@ -56,6 +59,8 @@ class SkillLoader:
 
     def _scan_dir(self, directory: Path, entries: dict[str, SkillEntry]) -> None:
         """扫描目录下的 SKILL.md 文件，写入 entries（覆盖同名）。"""
+        # 索引阶段只读 frontmatter，不加载正文，避免启动时把所有 skill 都
+        # 注入上下文；模型真正需要时再由 SkillRegistry 按名称加载。
         if not directory.exists():
             return
         for skill_file in directory.glob("*/SKILL.md"):
@@ -95,7 +100,7 @@ class SkillLoader:
             log.warning("读取 skill 内容失败 %s: %s", entry.path, e)
             return ""
 
-        # 去除 frontmatter
+        # 去除 frontmatter，返回的纯正文才是可以直接交给 LLM 的指导内容。
         m = _FRONTMATTER_RE.match(text)
         if m:
             body = text[m.end():].lstrip("\r\n")

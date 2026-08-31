@@ -14,6 +14,7 @@ def _utc_now() -> str:
 
 @dataclass
 class WorkingEvent:
+    """不可变语义事件；快照字段由事件投影得到，便于压缩后保留事实。"""
     seq: int
     timestamp: str
     type: str  # FILE_READ/FILE_CHANGED/CMD_EXECUTED/VERIFIED/TOOL_FAILED/USER_APPROVED/USER_REJECTED
@@ -22,6 +23,7 @@ class WorkingEvent:
 
 @dataclass
 class WorkingMemory:
+    """L2 工作记忆：事件日志记录过程，快照字段提供快速查询。"""
     current_goal: str = ""
     events: list[WorkingEvent] = field(default_factory=list)
     changed_files: list[str] = field(default_factory=list)   # persistent snapshot
@@ -40,6 +42,8 @@ class WorkingMemory:
 
     def emit(self, event_type: str, data: dict) -> None:
         """直接发布一个事件（跳过 update() 工具分发逻辑）。"""
+        # 先写入事件，再投影到快照；即使旧事件被淘汰，累计的文件/验证状态
+        # 仍保存在快照字段中。
         event = WorkingEvent(
             seq=self._next_seq(),
             timestamp=_utc_now(),
@@ -52,7 +56,7 @@ class WorkingMemory:
             self.events = self.events[-_MAX_EVENTS:]
 
     def _project_event(self, event: WorkingEvent) -> None:
-        """根据单个事件更新快照字段。"""
+        """根据单个事件更新可快速注入 prompt 的快照字段。"""
         if event.type == "FILE_CHANGED":
             path = event.data.get("path", "")
             if path and path not in self.changed_files:
@@ -71,6 +75,10 @@ class WorkingMemory:
 
     def update(self, tool_name: str, tool_args: dict, result) -> None:
         """工具调用完成后增量更新记忆；签名保持与旧版一致。"""
+        # 工具层不依赖 memory；由这里按工具名称解释 ToolResult，保持两层解耦。
+        error_text = str(
+            getattr(result, "error", "") or getattr(result, "output", "")
+        )[:120]
         if tool_name in ("write_file", "edit_file"):
             if result.status == "ok":
                 path = str(tool_args.get("path", ""))[:120]
@@ -78,7 +86,7 @@ class WorkingMemory:
             else:
                 self.emit("TOOL_FAILED", {
                     "tool": tool_name,
-                    "summary": str(result.error)[:120],
+                    "summary": error_text,
                 })
         elif tool_name == "read_file":
             if result.status == "ok":
@@ -86,7 +94,7 @@ class WorkingMemory:
             else:
                 self.emit("TOOL_FAILED", {
                     "tool": tool_name,
-                    "summary": str(result.error)[:120],
+                    "summary": error_text,
                 })
         elif tool_name == "bash":
             cmd = str(tool_args.get("command", ""))[:120]
@@ -95,7 +103,7 @@ class WorkingMemory:
             else:
                 self.emit("TOOL_FAILED", {
                     "tool": "bash",
-                    "summary": str(result.error)[:120],
+                    "summary": error_text,
                 })
         elif tool_name == "verify_project":
             meta = getattr(result, "metadata", {})
@@ -105,13 +113,13 @@ class WorkingMemory:
             elif result.status != "ok":
                 self.emit("TOOL_FAILED", {
                     "tool": tool_name,
-                    "summary": str(result.error)[:120],
+                    "summary": error_text,
                 })
         else:
             if result.status != "ok":
                 self.emit("TOOL_FAILED", {
                     "tool": tool_name,
-                    "summary": str(result.error)[:120],
+                    "summary": error_text,
                 })
 
     # ── derived methods ────────────────────────────────────────────────────────
@@ -140,6 +148,7 @@ class WorkingMemory:
     # ── prompt rendering ───────────────────────────────────────────────────────
 
     def to_system_prompt_section(self) -> str:
+        """将 L2 状态压缩成模型可读的工作记忆片段。"""
         has_content = any([
             self.current_goal,
             self.events,
@@ -237,6 +246,7 @@ class WorkingMemory:
 
     @classmethod
     def from_dict(cls, data: dict) -> WorkingMemory:
+        # 读取时保留旧 Session 字段的默认行为，使事件模型升级不破坏历史会话。
         current_revision = data.get("current_revision", 0)
         # 向后兼容：旧格式无 verified_revision，根据 verification_status 估算
         _default_verified = (
@@ -277,5 +287,3 @@ class WorkingMemory:
         self.verified_revision = -1
         self.verification_status = "unknown"
         self.last_test = None
-        self.events = []
-        self._seq = 0

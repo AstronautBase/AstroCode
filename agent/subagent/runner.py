@@ -50,6 +50,7 @@ class SubagentRunner:
         运行子 agent 直到任务完成，返回最终 assistant 消息文本。
         depth >= MAX_DEPTH 时抛 RuntimeError（由 dispatch_subagent handler 捕获）。
         """
+        # 深度限制是递归防护，避免子 agent 无限派发导致资源和上下文失控。
         if self.depth >= MAX_DEPTH:
             raise RuntimeError(
                 f"SubagentRunner 嵌套深度已达上限 {MAX_DEPTH}，禁止继续派发子 agent"
@@ -60,15 +61,16 @@ class SubagentRunner:
         from agent.core.state import AgentState, Mode
         from agent.memory.working_memory import WorkingMemory
 
-        # 覆盖 max_steps
+        # 子 agent 使用自己的步数上限，但复用父级 Config 的 API 配置。
         subagent_config = replace(self.config, max_steps=self.max_steps)
 
-        # 继承父级 mode；子 agent 不允许继续派发孙级 agent（移除 dispatch_subagent）
+        # 继承父级 mode，保持权限语义一致；移除 dispatch_subagent 防止继续递归。
         parent_mode = self.parent_state.mode if self.parent_state is not None else Mode.AUTO
         state = AgentState(mode=parent_mode)
         child_registry = self.registry.without("dispatch_subagent")
 
-        # 子 agent 使用本地 todo_store，不污染父级 todo_items
+        # 子 agent 使用本地 todo_store，不污染父级 todo_items；文件工具仍共享
+        # 同一工作目录，因此子 agent 的代码修改对父 agent 可见。
         from agent.tools.todo_write import SCHEMA as TODO_SCHEMA, make_handler as make_todo_handler
         local_todos: list[dict] = []
         child_registry = child_registry.without("todo_write")
@@ -83,7 +85,8 @@ class SubagentRunner:
             confirm_callback=self.confirm_callback,
             llm_client=self.llm_client,
         )
-        # 注入 system prompt 作为 project_memory（loop 在每轮 _build_system_message 时会拼入）
+        # AgentLoop 原生没有独立的“子 agent system prompt”参数，因此借用
+        # project_memory 注入；每轮重建 system message 时会自动拼入这段角色背景。
         loop.project_memory = self.system_prompt
 
         log.info("SubagentRunner depth=%d 开始执行 goal=%s", self.depth, goal[:80])

@@ -28,7 +28,9 @@ logs/
 .coverage
 htmlcov/
 .pytest_cache/
-
-docs/reference/
 docs/plans/
+docs/reference/
+
 .superpowers/
+.astro/
+minigrep/

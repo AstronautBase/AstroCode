@@ -21,6 +21,7 @@ def handler(path: str, start_line: int | None = None, end_line: int | None = Non
     from pathlib import Path
 
     try:
+        # resolve 后再检查相对关系，可同时阻止 ../ 路径穿越和指向目录外的链接。
         cwd = Path.cwd().resolve()
         p = Path(path).resolve()
         if not p.is_relative_to(cwd):
@@ -30,6 +31,7 @@ def handler(path: str, start_line: int | None = None, end_line: int | None = Non
         if not p.is_file():
             return ToolResult(status="error", output="", error=f"路径不是文件: {path}")
 
+        # 保留原换行，只给选中行加 1-indexed 行号，便于模型定位后续编辑范围。
         lines = p.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
         start = (start_line - 1) if start_line else 0
         end = end_line if end_line else len(lines)

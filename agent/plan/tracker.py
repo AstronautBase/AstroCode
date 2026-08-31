@@ -10,6 +10,8 @@ StepStatus = str  # "pending" | "running" | "done" | "failed"
 
 
 class PlanTracker:
+    """计划步骤状态机；Plan 数据由它推进，Markdown 只负责持久化展示。"""
+
     def __init__(
         self,
         plan: Plan,
@@ -31,6 +33,8 @@ class PlanTracker:
 
     def advance(self, step_id: int, status: StepStatus = "done") -> dict | None:
         """原子性：将 step_id 设为 status，将下一个 pending 步骤设为 running，触发一次 on_update。"""
+        # 完成当前步和启动下一步放在同一次调用中，并只触发一次 on_update，
+        # 让 TUI 看到的是一致状态而不是中间态。
         for step in self.plan.steps:
             if step["id"] == step_id:
                 step["status"] = status
@@ -49,16 +53,19 @@ class PlanTracker:
                 return
 
     def current_step(self) -> dict | None:
+        """返回第一个 pending 步骤；running 步骤表示当前已被正式启动。"""
         for step in self.plan.steps:
             if step["status"] == "pending":
                 return step
         return None
 
     def is_complete(self) -> bool:
+        """失败步骤也算已处理，只有 pending/running 才代表计划未结束。"""
         return all(s["status"] in ("done", "failed") for s in self.plan.steps)
 
     def write_markdown(self) -> None:
         """将当前状态写回 Markdown 文件（若 plan_path 已设置）。"""
+        # 写回是 best-effort：磁盘失败只记录警告，不回滚内存中的状态机推进。
         if self.plan_path is None:
             return
         try:

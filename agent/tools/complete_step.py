@@ -34,9 +34,11 @@ SCHEMA = {
 
 
 def make_handler(state: AgentState):
-    """返回绑定了 AgentState 的 complete_step handler。"""
+    """返回绑定了 AgentState 的 handler，供工具访问当前 tracker。"""
 
     def handler(step_id: int, status: str = "success", note: str = "") -> ToolResult:
+        # tracker 是步骤状态的权威来源；current_plan 是展示/持久化快照，
+        # 因而每次推进后都要写回 Markdown 并同步快照。
         tracker = state.current_tracker
         if tracker is None:
             return ToolResult(

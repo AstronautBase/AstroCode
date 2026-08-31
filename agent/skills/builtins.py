@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-# 每个内置 skill 包含 description 和 prompt 正文
+# Skill 不是可执行插件，而是一段指导 LLM 行为的 prompt；每项同时提供
+# system prompt 中展示的摘要和按需加载的完整正文。
 BUILTIN_SKILLS: dict[str, dict[str, str]] = {
     "commit": {
         "description": "生成规范的 git commit 消息并提交",

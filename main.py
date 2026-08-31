@@ -1,4 +1,4 @@
-"""AstroCode — 编程智能体入口"""
+"""AstroCode — 编程智能体入口。"""
 
 from agent.tui.app import run
 

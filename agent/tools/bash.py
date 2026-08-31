@@ -40,6 +40,8 @@ def _bg_pattern(command: str) -> str | None:
 
 
 def handler(command: str, timeout: int = 30) -> ToolResult:
+    # REPL 会等待输入，后台进程会绕过输出捕获并直接污染 TUI；两者都要在
+    # 创建子进程之前拒绝。
     if _is_interactive(command):
         return ToolResult(
             status="error",
@@ -63,6 +65,7 @@ def handler(command: str, timeout: int = 30) -> ToolResult:
         )
 
     try:
+        # 关闭 stdin 防止命令卡在读输入，timeout 则避免单次调用永久占住主循环。
         result = subprocess.run(
             command,
             shell=True,
@@ -80,6 +83,7 @@ def handler(command: str, timeout: int = 30) -> ToolResult:
             parts.append(f"[stderr]\n{result.stderr}")
         parts.append(f"[exit_code: {result.returncode}]")
         output = "\n".join(parts).strip()
+        # 非零退出码仍携带 stderr 和 exit_code 返回，模型可以据此修正命令。
         status = "ok" if result.returncode == 0 else "error"
         return ToolResult(status=status, output=output)
     except subprocess.TimeoutExpired:

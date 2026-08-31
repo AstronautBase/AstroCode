@@ -26,6 +26,7 @@ def test_parse_markdown_plan_returns_plan():
     assert isinstance(plan, Plan)
     assert "添加错误处理" in plan.goal
     assert len(plan.steps) == 4
+    assert "健壮的错误处理" in plan.analysis
 
 
 def test_parse_markdown_all_steps_pending():
@@ -84,6 +85,7 @@ def test_planner_generate_returns_plan_and_path(tmp_path, monkeypatch):
     assert isinstance(path, Path)
     assert path.exists()
     assert path.suffix == ".md"
+    assert "健壮的错误处理" in path.read_text(encoding="utf-8")
 
 
 def test_planner_generate_writes_to_docs_plans(tmp_path, monkeypatch):

@@ -57,6 +57,8 @@ def build_system_prompt(
     若 context_window > 0，则确保输出不超过 context_window * 10% 的 token 预算。
     超出时优先截断 project_memory 和 full_summary（角色定义和模式说明始终保留）。
     """
+    # 顺序本身是提示词契约：先定义身份，再给项目背景和权限约束，最后给
+    # 动态工作状态与 skill 索引，避免历史信息覆盖基础行为规则。
     parts: list[str] = [_ROLE]
 
     if project_memory.strip():

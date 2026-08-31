@@ -75,6 +75,17 @@ def test_update_bash_error_emits_tool_failed():
     wm.update("bash", {"command": "pytest tests/"}, _err("1 failed"))
     assert any(e.type == "TOOL_FAILED" for e in wm.events)
 
+def test_update_error_falls_back_to_output_when_error_is_empty():
+    result = _err("")
+    result.output = "[stderr] command not found"
+
+    wm = WorkingMemory()
+    wm.update("bash", {"command": "missing-command"}, result)
+
+    failure = wm.events[-1]
+    assert failure.type == "TOOL_FAILED"
+    assert failure.data["summary"] == "[stderr] command not found"
+
 def test_update_bash_non_test_emits_cmd_executed():
     wm = WorkingMemory()
     wm.update("bash", {"command": "ls -la"}, _ok())
@@ -318,7 +329,7 @@ def test_completion_summary_warns_no_tests_run():
 
 # ── reset_for_task ─────────────────────────────────────────────────────────
 
-def test_reset_for_task_clears_task_fields():
+def test_reset_for_task_clears_task_fields_but_preserves_events():
     wm = WorkingMemory()
     wm.update("write_file", {"path": "a.py"}, _ok())
     wm.update("verify_project", {}, _verified("passed"))
@@ -333,7 +344,20 @@ def test_reset_for_task_clears_task_fields():
     assert wm.verified_revision == -1
     assert wm.verification_status == "unknown"
     assert wm.last_test is None
-    assert wm.events == []
+    assert len(wm.events) == 2
+    assert wm.events[0].type == "FILE_CHANGED"
+    assert wm.events[1].type == "VERIFIED"
+
+
+def test_reset_for_task_keeps_event_sequence_monotonic():
+    wm = WorkingMemory()
+    wm.update("write_file", {"path": "a.py"}, _ok())
+    previous_seq = wm.events[-1].seq
+
+    wm.reset_for_task("新任务")
+    wm.update("write_file", {"path": "b.py"}, _ok())
+
+    assert wm.events[-1].seq > previous_seq
 
 def test_reset_for_task_preserves_cross_task_fields():
     wm = WorkingMemory()
